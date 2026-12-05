@@ -12,12 +12,12 @@ import { describe, expect, it } from 'vitest'
  * - 始终校验：模板渲染出的 HTML 与记录的 SHA-256 一致（布局引擎改动会立刻暴露）。
  * - 设置 PRESSROOM_RENDER_E2E=1 时额外真实渲染 PNG，校验尺寸并把产物写到 golden-renders/actual/。
  *
- * 更新基线：删除 templates/xuanjian-weekly/golden.html.sha256 后运行本测试会重新生成。
+ * 更新基线：删除 templates/standard/golden.html.sha256 后运行本测试会重新生成。
  */
 
 const here = dirname(fileURLToPath(import.meta.url))
-const templatePath = join(here, '../templates/xuanjian-weekly/issue-template.xpress')
-const goldenPath = join(here, '../templates/xuanjian-weekly/golden.html.sha256')
+const templatePath = join(here, '../templates/standard/issue-template.xpress')
+const goldenPath = join(here, '../templates/standard/golden.html.sha256')
 const actualDir = join(here, '../golden-renders/actual')
 
 async function loadTemplate() {
@@ -57,7 +57,7 @@ describe('golden render', () => {
         project,
         format: 'png',
         outDir: actualDir,
-        fileName: 'xuanjian-weekly.png'
+        fileName: 'standard.png'
       })
       expect(result.width).toBe(project.canvas.width)
       expect(result.height).toBe(project.canvas.height)

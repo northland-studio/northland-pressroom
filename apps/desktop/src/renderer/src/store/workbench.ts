@@ -18,11 +18,10 @@ import {
   type PublicationRegion,
   type RegionType
 } from '@pressroom/publication-schema'
-import { createId, nowIso } from '@pressroom/shared'
-import type { SiteUser, Submission } from '@pressroom/site-xuanjian'
+import { createId } from '@pressroom/shared'
 import type { AgentTimelineEvent } from '../../../shared/ipc'
 
-export type LeftTab = 'assets' | 'submissions' | 'images' | 'templates' | 'sources'
+export type LeftTab = 'assets' | 'images' | 'templates' | 'sources'
 export type BottomTab = 'layers' | 'pages' | 'properties' | 'checks' | 'history' | 'preview'
 export type Theme = 'light' | 'dark'
 
@@ -47,9 +46,6 @@ interface WorkbenchState {
   agentEvents: AgentTimelineEvent[]
   toast: string | null
   regionDraftType: RegionType
-  siteUser: SiteUser | null
-  submissions: Submission[]
-  siteBusy: boolean
   hasApiKey: boolean
   agentRunning: boolean
 
@@ -63,13 +59,7 @@ interface WorkbenchState {
   showToast: (message: string) => void
   pushAgentEvent: (event: AgentTimelineEvent) => void
 
-  refreshSiteUser: () => Promise<void>
-  loginSite: () => Promise<void>
-  logoutSite: () => Promise<void>
-  loadSubmissions: (keyword?: string) => Promise<void>
   runChecks: () => Promise<void>
-  publishIssue: () => Promise<void>
-  unpublishIssue: () => Promise<void>
   applyAgentProject: (project: PublicationProject) => void
   loadProviderConfig: () => Promise<void>
   saveApiKey: (apiKey: string) => Promise<void>
@@ -111,9 +101,6 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   agentEvents: [],
   toast: null,
   regionDraftType: 'agent_workspace',
-  siteUser: null,
-  submissions: [],
-  siteBusy: false,
   hasApiKey: false,
   agentRunning: false,
 
@@ -136,32 +123,6 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   pushAgentEvent: (event) => set({ agentEvents: [...get().agentEvents, event] }),
 
-  refreshSiteUser: async () => {
-    try {
-      set({ siteUser: await window.pressroom.site.getUser() })
-    } catch {
-      set({ siteUser: null })
-    }
-  },
-
-  loginSite: async () => {
-    set({ siteBusy: true })
-    try {
-      const user = await window.pressroom.site.login()
-      set({ siteUser: user })
-      get().showToast(`已登录：${user.nickname}`)
-    } catch (error) {
-      get().showToast((error as Error).message)
-    } finally {
-      set({ siteBusy: false })
-    }
-  },
-
-  logoutSite: async () => {
-    await window.pressroom.site.logout()
-    set({ siteUser: null, submissions: [] })
-  },
-
   runChecks: async () => {
     const { project } = get()
     if (!project) return
@@ -171,86 +132,6 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       get().showToast(`程序化检查完成：${checks.length} 条`)
     } catch (error) {
       get().showToast((error as Error).message)
-    }
-  },
-
-  publishIssue: async () => {
-    const { project } = get()
-    if (!project) return
-    if (!window.confirm('确认发布到 xuanjian.top？将重新渲染整版 PNG 并创建日报帖。')) return
-    set({ siteBusy: true })
-    try {
-      const result = await window.pressroom.publish.issue(project)
-      if (result.blockingChecks.length > 0) {
-        set({ project: { ...project, checks: result.blockingChecks }, dirty: true })
-        get().showToast(`存在 ${result.blockingChecks.length} 个阻断性检查项，无法发布`)
-        return
-      }
-      set({
-        project: {
-          ...project,
-          metadata: {
-            ...project.metadata,
-            status: 'published',
-            publishedPostId: result.postId,
-            publishedAt: nowIso(),
-            publishedImageUrl: result.imageUrl
-          },
-          checks: []
-        },
-        dirty: true
-      })
-      get().showToast(`已发布：postId ${result.postId}`)
-    } catch (error) {
-      get().showToast((error as Error).message)
-    } finally {
-      set({ siteBusy: false })
-    }
-  },
-
-  unpublishIssue: async () => {
-    const { project } = get()
-    const postId = project?.metadata.publishedPostId
-    if (!project || !postId) return
-    if (!window.confirm(`确认下架？站点会物理删除帖子 ${postId}，此操作不可撤销。`)) return
-    set({ siteBusy: true })
-    try {
-      await window.pressroom.publish.unpublish(postId)
-      set({
-        project: {
-          ...project,
-          metadata: {
-            ...project.metadata,
-            status: 'unpublished',
-            publishedPostId: undefined,
-            publishedAt: undefined,
-            publishedImageUrl: undefined
-          }
-        },
-        dirty: true
-      })
-      get().showToast('已下架')
-    } catch (error) {
-      get().showToast((error as Error).message)
-    } finally {
-      set({ siteBusy: false })
-    }
-  },
-
-  loadSubmissions: async (keyword) => {
-    set({ siteBusy: true })
-    try {
-      const page = await window.pressroom.site.searchSubmissions({
-        q: keyword,
-        status: 'submitted',
-        limit: 20,
-        sort: 'latest'
-      })
-      set({ submissions: page.items })
-    } catch (error) {
-      get().showToast((error as Error).message)
-    } finally {
-      set({ siteBusy: false })
     }
   },
 
@@ -265,8 +146,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   newProject: async () => {
     const created = await window.pressroom.project.create({
-      publicationType: 'xuanjian-weekly',
-      title: '玄剑周报',
+      publicationType: 'standard',
+      title: '周报',
       issue: 'issue-001'
     })
     if (!created) return

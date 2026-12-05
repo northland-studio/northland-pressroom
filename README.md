@@ -7,12 +7,12 @@ Northland Pressroom 不是"输入一句话生成一张报纸"，而是一个可�
 
 ## 分支
 
-| 分支               | 说明                                                                        |
-| ------------------ | --------------------------------------------------------------------------- |
-| `main`             | 普适版：面向所有用户的本地出版工作台，不登录、不接任何站点                  |
-| `xuanjian-version` | 玄剑版：服务玄剑周报，对接 xuanjian.top（OAuth / 投稿 / RAG / 资产 / 发布） |
+| 分支               | 说明                                                                |
+| ------------------ | ------------------------------------------------------------------- |
+| `main`             | 普适版（默认）：面向所有用户的本地出版工作台，不登录、不接任何站点  |
+| `xuanjian-version` | 玄剑版：服务玄剑周报，带站点集成（登录 / 投稿 / RAG / 资产 / 发布） |
 
-站点接入相关说明见 `xuanjian-version` 分支的 README 与 `docs/xuanjian-integration.md`。
+站点接入相关说明见 `xuanjian-version` 分支的 README 与文档。
 
 ## 技术栈
 
@@ -37,15 +37,6 @@ pnpm -r typecheck # 各包 tsc --noEmit
 pnpm test         # Vitest 单元测试
 pnpm build        # 各包构建
 ```
-
-## xuanjian.top 配置（仅 `xuanjian-version`）
-
-- 认证：OAuth 2.0 公共客户端 + PKCE（S256），不复制站点用户体系，权限继承站点。
-- `client_id`：`northland-pressroom`（已在生产注册，公共客户端无 secret）
-- 回调地址：`pressroom://oauth/callback`、`http://127.0.0.1:17666/oauth/callback`
-- scope：`read:user` `read:member` `submissions:read` `rag:read` `assets:read` `assets:write` `publication:read` `publication:write`
-- 令牌存系统凭据管理器，不写明文配置文件。
-- 站点侧需要新增/调整的内容见 [docs/xuanjian-integration.md](docs/xuanjian-integration.md)。
 
 ## Agent 配置
 

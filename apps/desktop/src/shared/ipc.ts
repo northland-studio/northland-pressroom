@@ -1,5 +1,4 @@
 import type { CheckResult, PublicationProject } from '@pressroom/publication-schema'
-import type { RagResult, SiteUser, SubmissionPage, SubmissionQuery } from '@pressroom/site-xuanjian'
 
 export interface ProviderConfig {
   provider: string
@@ -66,27 +65,6 @@ export interface PressroomApi {
   checks: {
     runProgrammatic(project: PublicationProject): Promise<CheckResult[]>
   }
-  publish: {
-    issue(project: PublicationProject): Promise<{
-      postId: number
-      imageUrl: string
-      blockingChecks: CheckResult[]
-    }>
-    unpublish(postId: number): Promise<void>
-  }
-  site: {
-    isLoggedIn(): Promise<boolean>
-    login(): Promise<SiteUser>
-    logout(): Promise<void>
-    getUser(): Promise<SiteUser | null>
-    searchSubmissions(query: SubmissionQuery): Promise<SubmissionPage>
-    retrieveRag(query: string, topK?: number): Promise<RagResult[]>
-    uploadFile(filePath: string, filename: string): Promise<{ url: string }>
-    publish(input: { title: string; content: string; tags?: string; images: string[] }): Promise<{
-      postId: number
-    }>
-    unpublish(postId: number): Promise<void>
-  }
 }
 
 export const IPC = {
@@ -107,16 +85,5 @@ export const IPC = {
   agentStop: 'agent:stop',
   agentApprove: 'agent:approve',
   agentEvent: 'agent:event',
-  checksRunProgrammatic: 'checks:run-programmatic',
-  publishIssue: 'publish:issue',
-  publishUnpublish: 'publish:unpublish',
-  siteIsLoggedIn: 'site:is-logged-in',
-  siteLogin: 'site:login',
-  siteLogout: 'site:logout',
-  siteGetUser: 'site:get-user',
-  siteSearchSubmissions: 'site:search-submissions',
-  siteRetrieveRag: 'site:retrieve-rag',
-  siteUploadFile: 'site:upload-file',
-  sitePublish: 'site:publish',
-  siteUnpublish: 'site:unpublish'
+  checksRunProgrammatic: 'checks:run-programmatic'
 } as const

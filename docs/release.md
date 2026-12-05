@@ -85,7 +85,7 @@ git push origin v0.2.0
 
 - `release.yml` 只依赖 GitHub 默认的 `GITHUB_TOKEN`（`permissions: contents: write`），用于创建 Release。
 - 未配置 Windows / macOS 代码签名证书，因此产物**未签名**；若将来引入签名，需要新增对应 secret 并在 `electron-builder.yml` 中启用。
-- 禁止把模型 API Key、OAuth 令牌、`client_secret` 写入仓库、CI artifact 或日志（见 [api.md](./api.md) 安全模型）。
+- 禁止把模型 API Key 写入仓库、CI artifact 或日志（见 [api.md](./api.md) 安全模型）。
 
 ---
 
@@ -93,13 +93,9 @@ git push origin v0.2.0
 
 以下操作必须先获得人工确认，不得由 Agent 或脚本自动执行：
 
-| 操作                       | 说明                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| force push                 | 尤其 `main` / `xuanjian-version`；禁止绕过 hook 或强推受保护分支                                                    |
-| 删除 Release / 分支 / 仓库 | 删 Release、删生产分支、删仓库、改关键权限                                                                          |
-| 发布生产出版物             | `publish:issue`（渲染整版 PNG + `POST /api/posts`，`type='daily'` 会向全体用户发通知）；UI 侧已有二次确认           |
-| 下架生产出版物             | `publish:unpublish` / `site:unpublish` → `DELETE /api/posts/:id`，站点侧为**物理删除、不可撤销**；UI 侧已有二次确认 |
-| 删除项目 / 资产            | 本地 `.xpress` 与资产删除                                                                                           |
-| 改锁定区域                 | `static` / `program_field` / `human_locked` / `locked` 区域的变更                                                   |
-
-对应的高风险确认点在桌面端已落地为 `window.confirm`（发布前、下架前），见 `apps/desktop/src/renderer/src/store/workbench.ts`。
+| 操作                       | 说明                                                              |
+| -------------------------- | ----------------------------------------------------------------- |
+| force push                 | 尤其 `main` / `xuanjian-version`；禁止绕过 hook 或强推受保护分支  |
+| 删除 Release / 分支 / 仓库 | 删 Release、删生产分支、删仓库、改关键权限                        |
+| 删除项目 / 资产            | 本地 `.xpress` 与资产删除                                         |
+| 改锁定区域                 | `static` / `program_field` / `human_locked` / `locked` 区域的变更 |

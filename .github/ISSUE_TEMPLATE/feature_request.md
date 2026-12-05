@@ -16,7 +16,7 @@ labels: ['feature']
 - [ ] Agent Runtime / Tools
 - [ ] Render / Check
 - [ ] HITL / History
-- [ ] 站点集成（OAuth / 投稿 / RAG / 资产 / 发布）
+- [ ] 站点集成（仅 `xuanjian-version` 分支）
 - [ ] UI
 
 ## 验收标准

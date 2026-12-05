@@ -1,14 +1,12 @@
 import { AgentRuntime, DEFAULT_BUDGET, type AgentTimelineEvent } from '@pressroom/agent-core'
-import { AGENT_TOOLS, type SiteBridge, type ToolContext } from '@pressroom/agent-tools'
+import { AGENT_TOOLS, type ToolContext } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { DeepSeekProvider, type ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import { getModelApiKey } from './secure-store'
-import type { SiteSession } from './site-session'
 
 export interface AgentHostDeps {
-  site: SiteSession
   outDir: string
   emit: (event: AgentTimelineEvent) => void
   emitProject: (project: PublicationProject) => void
@@ -104,26 +102,6 @@ export class AgentHost {
   // ------------------------------------------------------------------ 内部
 
   private buildContext(provider: ModelProvider): ToolContext {
-    const site: SiteBridge = {
-      searchSubmissions: async (query) => {
-        const page = await this.deps.site.searchSubmissions(query)
-        return { items: page.items, total: page.total }
-      },
-      retrieveRag: (query, topK) => this.deps.site.retrieveRag(query, topK),
-      searchAssets: async (query) => {
-        const keyword = query.trim().toLowerCase()
-        return (this.project?.assets ?? [])
-          .filter((asset) => !keyword || asset.name.toLowerCase().includes(keyword))
-          .map((asset) => ({
-            id: asset.id,
-            name: asset.name,
-            uri: asset.uri,
-            width: asset.width,
-            height: asset.height
-          }))
-      }
-    }
-
     return {
       getProject: () => {
         if (!this.project) throw new Error('项目未加载')
@@ -140,7 +118,7 @@ export class AgentHost {
         render: (project, format, outDir) => renderProject({ project, format, outDir })
       },
       provider,
-      site,
+      site: null,
       requestApproval: async () => false,
       emit: () => undefined,
       budget: DEFAULT_BUDGET,

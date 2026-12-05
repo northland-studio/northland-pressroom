@@ -12,8 +12,7 @@ export default defineConfig({
       '@pressroom/agent-core': packageEntry('agent-core'),
       '@pressroom/agent-tools': packageEntry('agent-tools'),
       '@pressroom/model-provider': packageEntry('model-provider'),
-      '@pressroom/render-engine': packageEntry('render-engine'),
-      '@pressroom/site-xuanjian': packageEntry('site-xuanjian')
+      '@pressroom/render-engine': packageEntry('render-engine')
     }
   },
   test: {

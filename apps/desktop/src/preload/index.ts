@@ -40,21 +40,6 @@ const api: PressroomApi = {
   },
   checks: {
     runProgrammatic: (project) => ipcRenderer.invoke(IPC.checksRunProgrammatic, project)
-  },
-  publish: {
-    issue: (project) => ipcRenderer.invoke(IPC.publishIssue, project),
-    unpublish: (postId) => ipcRenderer.invoke(IPC.publishUnpublish, postId)
-  },
-  site: {
-    isLoggedIn: () => ipcRenderer.invoke(IPC.siteIsLoggedIn),
-    login: () => ipcRenderer.invoke(IPC.siteLogin),
-    logout: () => ipcRenderer.invoke(IPC.siteLogout),
-    getUser: () => ipcRenderer.invoke(IPC.siteGetUser),
-    searchSubmissions: (query) => ipcRenderer.invoke(IPC.siteSearchSubmissions, query),
-    retrieveRag: (query, topK) => ipcRenderer.invoke(IPC.siteRetrieveRag, query, topK),
-    uploadFile: (filePath, filename) => ipcRenderer.invoke(IPC.siteUploadFile, filePath, filename),
-    publish: (input) => ipcRenderer.invoke(IPC.sitePublish, input),
-    unpublish: (postId) => ipcRenderer.invoke(IPC.siteUnpublish, postId)
   }
 }
 

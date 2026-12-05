@@ -53,7 +53,7 @@ function createWindow(): BrowserWindow {
     })
   }
 
-  // 外部链接一律交给系统浏览器（OAuth 授权走这里）
+  // 外部链接一律交给系统浏览器
   window.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
     return { action: 'deny' }

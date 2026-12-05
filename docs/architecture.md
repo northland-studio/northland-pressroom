@@ -19,10 +19,10 @@
 
 ## 二、分支策略
 
-| 分支               | 定位                                 | 远端能力                                                                   |
-| ------------------ | ------------------------------------ | -------------------------------------------------------------------------- |
-| `main`             | 普适版：面向所有用户的本地出版工作台 | **无**：不登录、不接任何站点；投稿=本地文件夹，RAG=本地文档，发布=本地导出 |
-| `xuanjian-version` | 玄剑版：服务玄剑周报                 | OAuth 2.0 + 投稿中心 + RAG + 资产 + 发布，全部对接 xuanjian.top            |
+| 分支               | 定位                                 | 远端能力                                              |
+| ------------------ | ------------------------------------ | ----------------------------------------------------- |
+| `main`             | 普适版：面向所有用户的本地出版工作台 | **无**：不登录、不接任何站点；只有本地编辑与本地导出  |
+| `xuanjian-version` | 玄剑版：服务玄剑周报                 | 站点登录 + 投稿中心 + RAG + 资产 + 发布，全部对接站点 |
 
 实现顺序：先完成 `xuanjian-version`，再把站点相关能力收敛到 `SiteProvider` 接口并从 `main` 移除，得到普适版。
 两版共用 Publication Schema、Layout Engine、Agent Runtime、Render Engine 与 UI 骨架。
@@ -34,7 +34,7 @@
 │                                                                      │
 │  Renderer (React + Zustand)                                          │
 │   ├─ Publication Canvas（区域 / 元素 / 图层 / 选中 / 拖拽缩放）        │
-│   ├─ Assets / Submissions / Sources 面板                             │
+│   ├─ Assets / Images / Templates / Sources 面板                       │
 │   ├─ Agent Timeline（Normal / Debug）                                │
 │   ├─ Inspector / Layers / Pages / Checks / History / Preview         │
 │   └─ Agent 控制栏（Run/Pause/Resume/Stop/TakeOver/Continue/Undo）     │
@@ -45,8 +45,7 @@
 │   ├─ Project Store（.xpress 原子写入、版本、恢复）                    │
 │   ├─ Layout Engine（结构化版面操作与校验）                            │
 │   ├─ Render Engine（HTML/CSS/SVG → Playwright → PNG/PDF）            │
-│   ├─ Secure Storage（模型 API Key、OAuth 令牌）                       │
-│   └─ Site Provider（xuanjian.top / 本地）                             │
+│   └─ Secure Storage（模型 API Key）                                   │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -118,7 +117,9 @@ interface ModelProvider {
 
 ## 九、站点集成（SiteProvider）
 
-玄剑版通过 `SiteProvider` 访问 xuanjian.top，普适版使用本地实现（无远端）。
+**`main`（普适版）没有任何 SiteProvider**：不存在登录、投稿检索、知识库检索、资产上传与发布能力，Agent 的 `ToolContext.site` 恒为 `null`，相关工具直接返回 `站点未连接`。站点集成只存在于 `xuanjian-version` 分支。
+
+`xuanjian-version` 中由 `SiteProvider` 抽象站点能力：
 
 ```ts
 interface SiteProvider {
@@ -130,12 +131,12 @@ interface SiteProvider {
 }
 ```
 
-约束：
+约束（仅 `xuanjian-version`）：
 
-- 使用 xuanjian.top OAuth 2.0（公共客户端 + PKCE），不复制其用户体系，权限继承站点。
-- 投稿与正式 Wiki 分离：投稿走 Submission Search（视为 potentially unreliable source，引用必须记 sourceRef）；Wiki 走纯检索 `POST /api/rag/retrieve`，**不调用人格化问答接口**。
+- 使用站点标准授权流程（公共客户端 + PKCE），不复制其用户体系，权限继承站点。
+- 投稿与正式 Wiki 分离：投稿走 Submission Search（视为 potentially unreliable source，引用必须记 sourceRef）；Wiki 走纯检索，**不调用人格化问答接口**。
 - 检索与生成分离：Agent 自己判断相关性、整理证据、写作、引用。
-- 不擅自修改 xuanjian.top；只有现有 API 无法满足时才提出新增 API（见 `docs/xuanjian-integration.md`）。
+- 不擅自修改站点；只有现有 API 无法满足时才提出新增 API。
 
 ## 十、渲染与检查
 
@@ -157,7 +158,7 @@ Layout State → Programmatic Check → Render PNG → Vision Model → Visual F
 ## 十二、离线能力
 
 - 离线可用：打开项目、浏览、修改画布、移动元素、改文字、管理图片、保存、基础导出。
-- 在线才可用：Agent、模型、RAG、投稿、站点、发布。在线能力不可用时不得破坏本地编辑。
+- 在线才可用：Agent 与模型调用。在线能力不可用时不得破坏本地编辑。
 
 ## 十三、工程治理
 
@@ -166,7 +167,7 @@ Layout State → Programmatic Check → Render PNG → Vision Model → Visual F
 - Issue 类型：Feature / Bug / Architecture / Task / Security / Research。
 - PR 必须说明 What changed / Why / How tested / Potential risks / Screenshots；涉及 Agent、Layout、Publishing、Authentication 必须补测试说明。
 - CI：`ci.yml`（lint → typecheck → test → build）、`build.yml`（Electron 打包）、`release.yml`（tag → build → GitHub Release），辅以 dependency-review、CodeQL、Dependabot。
-- 禁止：API Key / OAuth Secret 入库、用户数据进 CI artifact、生产数据库进仓库。
+- 禁止：API Key 入库、用户数据进 CI artifact、生产数据库进仓库。
 - 高风险操作（删仓库、删生产分支、改关键权限、删 Release、force push main、生产发布/下架、删项目）必须人工确认。
 
 ## 十四、实施顺序

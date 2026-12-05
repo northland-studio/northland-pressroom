@@ -133,22 +133,22 @@
 
 ### 1.7 PublicationMetadata
 
-| 字段                | 类型                | 必填 | 说明                                                                  |
-| ------------------- | ------------------- | ---- | --------------------------------------------------------------------- |
-| `publicationType`   | `string`            | 是   | 非空                                                                  |
-| `title`             | `string`            | 是   | —                                                                     |
-| `issue`             | `string`            | 否   | 期号                                                                  |
-| `date`              | `string`            | 否   | 出版日期                                                              |
-| `author`            | `string`            | 否   | —                                                                     |
-| `editor`            | `string`            | 否   | —                                                                     |
-| `publisher`         | `string`            | 否   | —                                                                     |
-| `status`            | `PublicationStatus` | 是   | `draft` / `review` / `approved` / `published` / `unpublished`         |
-| `version`           | `number`            | 是   | 整数，`>= 1`                                                          |
-| `publishedPostId`   | `number`            | 否   | 正整数；站点侧已发布记录 id（xuanjian.top `posts.id`），用于重发/下架 |
-| `publishedAt`       | `string`            | 否   | —                                                                     |
-| `publishedImageUrl` | `string`            | 否   | 站点 CDN 上的整版 PNG 地址                                            |
-| `createdAt`         | `string`            | 是   | —                                                                     |
-| `updatedAt`         | `string`            | 是   | —                                                                     |
+| 字段                | 类型                | 必填 | 说明                                                          |
+| ------------------- | ------------------- | ---- | ------------------------------------------------------------- |
+| `publicationType`   | `string`            | 是   | 非空                                                          |
+| `title`             | `string`            | 是   | —                                                             |
+| `issue`             | `string`            | 否   | 期号                                                          |
+| `date`              | `string`            | 否   | 出版日期                                                      |
+| `author`            | `string`            | 否   | —                                                             |
+| `editor`            | `string`            | 否   | —                                                             |
+| `publisher`         | `string`            | 否   | —                                                             |
+| `status`            | `PublicationStatus` | 是   | `draft` / `review` / `approved` / `published` / `unpublished` |
+| `version`           | `number`            | 是   | 整数，`>= 1`                                                  |
+| `publishedPostId`   | `number`            | 否   | 正整数；已发布记录 id，用于重发/下架                          |
+| `publishedAt`       | `string`            | 否   | —                                                             |
+| `publishedImageUrl` | `string`            | 否   | 站点 CDN 上的整版 PNG 地址                                    |
+| `createdAt`         | `string`            | 是   | —                                                             |
+| `updatedAt`         | `string`            | 是   | —                                                             |
 
 ### 1.8 AgentState
 

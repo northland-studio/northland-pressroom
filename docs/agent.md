@@ -10,7 +10,7 @@
 | `@pressroom/agent-core`               | 状态机、Run 记录、预算、`AgentRuntime` 主循环                     |
 | `@pressroom/agent-tools`              | 25 个结构化工具 + `ToolContext` 契约                              |
 | `@pressroom/model-provider`           | `ModelProvider` 抽象 + `DeepSeekProvider`（文本 / 结构化 / 视觉） |
-| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与站点/渲染/检查的桥接        |
+| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与渲染/检查的桥接             |
 
 ## 二、状态机
 
@@ -67,6 +67,8 @@ running → completed | failed | cancelled
 控制：`request_human_approval`、`pause_agent`、`resume_agent`
 
 约定：
+
+- 本构建（`main`）没有站点桥接：`ToolContext.site` 恒为 `null`，`search_submissions` / `retrieve_rag` / `search_assets` 一律返回 `{ ok: false, reason: '站点未连接' }`，不产生任何网络请求。
 
 - 每个工具先检查 `ctx.shouldStop()`，为真时返回 `{ ok: false, reason: 'agent_stopped' }`。
 - 写操作一律走 `publication-schema` 的 operations（`source: 'agent'`，布局方案用 `'agent_batch'`）；`changed === false` 时返回 `{ ok: false, reason }`，不抛异常。

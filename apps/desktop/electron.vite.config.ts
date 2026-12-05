@@ -9,8 +9,7 @@ const WORKSPACE_PACKAGES = [
   '@pressroom/agent-core',
   '@pressroom/agent-tools',
   '@pressroom/model-provider',
-  '@pressroom/render-engine',
-  '@pressroom/site-xuanjian'
+  '@pressroom/render-engine'
 ]
 
 export default defineConfig({
