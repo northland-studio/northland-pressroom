@@ -1,8 +1,12 @@
 import { createId, nowIso } from '@pressroom/shared'
+import { DEFAULT_CANVAS, createEmptyPage } from './project'
 import type {
+  BackgroundAsset,
+  Canvas,
   HistorySource,
   ProjectSnapshot,
   PublicationElement,
+  PublicationPage,
   PublicationProject,
   PublicationRegion
 } from './types'
@@ -11,9 +15,11 @@ import type {
  * 结构化版面操作。
  *
  * - 所有修改都通过这些函数进入项目，Agent 与人工共用同一套 API。
+ * - 元素 / 区域类操作都带可选的末尾 `pageId`，缺省作用于第一页。
  * - 每次成功修改都会写入 history（来源 manual / agent / agent_batch），支持 undo / redo。
  * - Agent（source !== 'manual'）只能操作 agent_workspace 区域内的未锁定元素；
  *   static / human_locked / 已锁定区域一律拒绝，必须先请求人工批准。
+ * - 页面结构（新增 / 复制 / 删除 / 移动 / 重命名）属于人工权限，Agent 调用一律拒绝。
  */
 
 export interface OperationResult {
@@ -22,17 +28,58 @@ export interface OperationResult {
   reason?: string
 }
 
+/** 新建页面时的可选内容；缺省沿用最后一页的画布尺寸 */
+export interface PageDraft {
+  id?: string
+  name?: string
+  canvas?: Canvas
+  background?: BackgroundAsset
+  regions?: PublicationRegion[]
+  elements?: PublicationElement[]
+}
+
 const AGENT_SOURCES: HistorySource[] = ['agent', 'agent_batch']
+
+const AGENT_PAGE_REASON = '页面结构属于人工权限，Agent 不得新增、复制、删除、移动或重命名页面'
 
 function isAgent(source: HistorySource): boolean {
   return AGENT_SOURCES.includes(source)
 }
 
-function snapshot(project: PublicationProject): ProjectSnapshot {
+function pageOf(project: PublicationProject, pageId?: string): PublicationPage | undefined {
+  if (pageId === undefined) return project.pages[0]
+  return project.pages.find((page) => page.id === pageId)
+}
+
+function missingPageReason(pageId?: string): string {
+  if (pageId === undefined) return '项目没有页面'
+  return `页面 ${pageId} 不存在`
+}
+
+function snapshot(page: PublicationPage): ProjectSnapshot {
   return {
-    elements: structuredClone(project.elements),
-    regions: structuredClone(project.regions)
+    pageId: page.id,
+    elements: structuredClone(page.elements),
+    regions: structuredClone(page.regions)
   }
+}
+
+/** 页面结构变更的快照：整份页面列表一起记录 */
+function pagesSnapshot(pages: PublicationPage[], pageId: string): ProjectSnapshot {
+  return { pageId, elements: [], regions: [], pages: structuredClone(pages) }
+}
+
+function withSnapshot(project: PublicationProject, next: ProjectSnapshot): PublicationPage[] {
+  if (next.pages) return structuredClone(next.pages)
+  return project.pages.map((page) =>
+    page.id === next.pageId
+      ? {
+          ...page,
+          elements: structuredClone(next.elements),
+          regions: structuredClone(next.regions)
+        }
+      : page
+  )
 }
 
 function commit(
@@ -53,8 +100,7 @@ function commit(
   })
   return {
     ...project,
-    elements: after.elements,
-    regions: after.regions,
+    pages: withSnapshot(project, after),
     history: { entries, cursor: entries.length - 1 },
     updatedAt: nowIso()
   }
@@ -64,17 +110,17 @@ function unchanged(project: PublicationProject, reason: string): OperationResult
   return { project, changed: false, reason }
 }
 
-function findElement(project: PublicationProject, id: string): PublicationElement | undefined {
-  return project.elements.find((e) => e.id === id)
+function findElement(page: PublicationPage, id: string): PublicationElement | undefined {
+  return page.elements.find((e) => e.id === id)
 }
 
-function findRegion(project: PublicationProject, id: string): PublicationRegion | undefined {
-  return project.regions.find((r) => r.id === id)
+function findRegion(page: PublicationPage, id: string): PublicationRegion | undefined {
+  return page.regions.find((r) => r.id === id)
 }
 
 /** Agent 写入边界检查：返回拒绝原因，null 表示允许 */
 function agentBlockReason(
-  project: PublicationProject,
+  page: PublicationPage,
   element: PublicationElement | undefined,
   region: PublicationRegion | undefined
 ): string | null {
@@ -91,9 +137,9 @@ function agentBlockReason(
   if (!element) return null
   if (element.locked) return `元素 ${element.id} 已锁定`
   if (!element.regionId) return '元素未归属任何区域，Agent 只能在 agent_workspace 内操作'
-  const owner = findRegion(project, element.regionId)
+  const owner = findRegion(page, element.regionId)
   if (!owner) return `元素 ${element.id} 归属的区域不存在`
-  return agentBlockReason(project, undefined, owner)
+  return agentBlockReason(page, undefined, owner)
 }
 
 // ---------------------------------------------------------------- Region
@@ -101,13 +147,18 @@ function agentBlockReason(
 export function addRegion(
   project: PublicationProject,
   region: PublicationRegion,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  if (isAgent(source) && agentBlockReason(project, undefined, region)) {
-    return unchanged(project, agentBlockReason(project, undefined, region)!)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  if (isAgent(source)) {
+    const reason = agentBlockReason(page, undefined, region)
+    if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements,
     regions: [...before.regions, structuredClone(region)]
   }
@@ -121,16 +172,20 @@ export function updateRegion(
   project: PublicationProject,
   regionId: string,
   patch: Partial<Omit<PublicationRegion, 'id'>>,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const region = findRegion(project, regionId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const region = findRegion(page, regionId)
   if (!region) return unchanged(project, `区域 ${regionId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, undefined, region)
+    const reason = agentBlockReason(page, undefined, region)
     if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements,
     regions: before.regions.map((r) => (r.id === regionId ? { ...r, ...patch } : r))
   }
@@ -143,19 +198,23 @@ export function updateRegion(
 export function deleteRegion(
   project: PublicationProject,
   regionId: string,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const region = findRegion(project, regionId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const region = findRegion(page, regionId)
   if (!region) return unchanged(project, `区域 ${regionId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, undefined, region)
+    const reason = agentBlockReason(page, undefined, region)
     if (reason) return unchanged(project, reason)
   }
-  if (project.elements.some((e) => e.regionId === regionId)) {
+  if (page.elements.some((e) => e.regionId === regionId)) {
     return unchanged(project, '区域内仍有元素，请先移除或迁移元素')
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements,
     regions: before.regions.filter((r) => r.id !== regionId)
   }
@@ -170,14 +229,18 @@ export function deleteRegion(
 export function addElement(
   project: PublicationProject,
   element: PublicationElement,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, element, undefined)
+    const reason = agentBlockReason(page, element, undefined)
     if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: [...before.elements, structuredClone(element)],
     regions: before.regions
   }
@@ -191,16 +254,20 @@ export function updateElement(
   project: PublicationProject,
   elementId: string,
   patch: Partial<Omit<PublicationElement, 'id'>>,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const element = findElement(project, elementId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const element = findElement(page, elementId)
   if (!element) return unchanged(project, `元素 ${elementId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, element, undefined)
+    const reason = agentBlockReason(page, element, undefined)
     if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements.map((e) => (e.id === elementId ? { ...e, ...patch } : e)),
     regions: before.regions
   }
@@ -215,19 +282,23 @@ export function moveElement(
   elementId: string,
   x: number,
   y: number,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const element = findElement(project, elementId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const element = findElement(page, elementId)
   if (!element) return unchanged(project, `元素 ${elementId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, element, undefined)
+    const reason = agentBlockReason(page, element, undefined)
     if (reason) return unchanged(project, reason)
   }
   const dx = x - element.x
   const dy = y - element.y
-  const before = snapshot(project)
+  const before = snapshot(page)
   const groupChildren = new Set(element.children ?? [])
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements.map((e) => {
       if (e.id === elementId) return { ...e, x, y }
       if (groupChildren.has(e.id)) return { ...e, x: e.x + dx, y: e.y + dy }
@@ -246,35 +317,41 @@ export function resizeElement(
   elementId: string,
   width: number,
   height: number,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
   if (width <= 0 || height <= 0) return unchanged(project, '宽高必须大于 0')
-  return updateElement(project, elementId, { width, height }, source)
+  return updateElement(project, elementId, { width, height }, source, pageId)
 }
 
 export function rotateElement(
   project: PublicationProject,
   elementId: string,
   rotation: number,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  return updateElement(project, elementId, { rotation }, source)
+  return updateElement(project, elementId, { rotation }, source, pageId)
 }
 
 export function deleteElement(
   project: PublicationProject,
   elementId: string,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const element = findElement(project, elementId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const element = findElement(page, elementId)
   if (!element) return unchanged(project, `元素 ${elementId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, element, undefined)
+    const reason = agentBlockReason(page, element, undefined)
     if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const removed = new Set([elementId, ...(element.children ?? [])])
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements
       .filter((e) => !removed.has(e.id))
       .map((e) =>
@@ -291,13 +368,16 @@ export function deleteElement(
 export function groupElements(
   project: PublicationProject,
   elementIds: string[],
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const members = project.elements.filter((e) => elementIds.includes(e.id))
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const members = page.elements.filter((e) => elementIds.includes(e.id))
   if (members.length < 2) return unchanged(project, '至少需要两个元素才能编组')
   if (isAgent(source)) {
     for (const member of members) {
-      const reason = agentBlockReason(project, member, undefined)
+      const reason = agentBlockReason(page, member, undefined)
       if (reason) return unchanged(project, reason)
     }
   }
@@ -324,8 +404,9 @@ export function groupElements(
     children: members.map((m) => m.id)
   }
 
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: [...before.elements, group],
     regions: before.regions
   }
@@ -338,20 +419,159 @@ export function groupElements(
 export function ungroupElements(
   project: PublicationProject,
   groupId: string,
-  source: HistorySource
+  source: HistorySource,
+  pageId?: string
 ): OperationResult {
-  const group = findElement(project, groupId)
+  const page = pageOf(project, pageId)
+  if (!page) return unchanged(project, missingPageReason(pageId))
+  const group = findElement(page, groupId)
   if (!group || group.type !== 'Group') return unchanged(project, `编组 ${groupId} 不存在`)
   if (isAgent(source)) {
-    const reason = agentBlockReason(project, group, undefined)
+    const reason = agentBlockReason(page, group, undefined)
     if (reason) return unchanged(project, reason)
   }
-  const before = snapshot(project)
+  const before = snapshot(page)
   const after: ProjectSnapshot = {
+    pageId: page.id,
     elements: before.elements.filter((e) => e.id !== groupId),
     regions: before.regions
   }
   return { project: commit(project, before, after, source, '解除编组'), changed: true }
+}
+
+// ------------------------------------------------------------------ Page
+
+/** 复制一页：区域与元素全部换新 id，并同步 regionId / children 引用 */
+function clonePage(page: PublicationPage, id: string, name: string): PublicationPage {
+  const regionIds = new Map(page.regions.map((region) => [region.id, createId('reg')]))
+  const elementIds = new Map(page.elements.map((element) => [element.id, createId('el')]))
+  const clone: PublicationPage = {
+    id,
+    name,
+    canvas: { ...page.canvas },
+    regions: page.regions.map((region) => ({
+      ...structuredClone(region),
+      id: regionIds.get(region.id) ?? region.id
+    })),
+    elements: page.elements.map((element) => {
+      const copy = structuredClone(element)
+      copy.id = elementIds.get(element.id) ?? element.id
+      if (copy.regionId !== null) copy.regionId = regionIds.get(copy.regionId) ?? copy.regionId
+      if (copy.children) {
+        copy.children = copy.children.map((child) => elementIds.get(child) ?? child)
+      }
+      return copy
+    })
+  }
+  if (page.background) clone.background = structuredClone(page.background)
+  return clone
+}
+
+function commitPages(
+  project: PublicationProject,
+  pageId: string,
+  nextPages: PublicationPage[],
+  source: HistorySource,
+  label: string
+): OperationResult {
+  const before = pagesSnapshot(project.pages, pageId)
+  const after = pagesSnapshot(nextPages, pageId)
+  return { project: commit(project, before, after, source, label), changed: true }
+}
+
+export function addPage(
+  project: PublicationProject,
+  page?: PageDraft,
+  source: HistorySource = 'manual'
+): OperationResult {
+  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
+  const id = page?.id ?? createId('page')
+  if (project.pages.some((existing) => existing.id === id)) {
+    return unchanged(project, `页面 ${id} 已存在`)
+  }
+  const canvas = page?.canvas ?? project.pages[project.pages.length - 1]?.canvas ?? DEFAULT_CANVAS
+  const next: PublicationPage = {
+    ...createEmptyPage(canvas, page?.name ?? `第 ${project.pages.length + 1} 页`, id),
+    regions: structuredClone(page?.regions ?? []),
+    elements: structuredClone(page?.elements ?? [])
+  }
+  if (page?.background) next.background = structuredClone(page.background)
+  return commitPages(project, next.id, [...project.pages, next], source, `新建页面「${next.name}」`)
+}
+
+export function duplicatePage(
+  project: PublicationProject,
+  pageId: string,
+  source: HistorySource = 'manual'
+): OperationResult {
+  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
+  const page = project.pages.find((candidate) => candidate.id === pageId)
+  if (!page) return unchanged(project, `页面 ${pageId} 不存在`)
+  const index = project.pages.indexOf(page)
+  const copy = clonePage(page, createId('page'), `${page.name} 副本`)
+  const nextPages = [...project.pages]
+  nextPages.splice(index + 1, 0, copy)
+  return commitPages(project, copy.id, nextPages, source, `复制页面「${page.name}」`)
+}
+
+export function deletePage(
+  project: PublicationProject,
+  pageId: string,
+  source: HistorySource = 'manual'
+): OperationResult {
+  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
+  const page = project.pages.find((candidate) => candidate.id === pageId)
+  if (!page) return unchanged(project, `页面 ${pageId} 不存在`)
+  if (project.pages.length <= 1) return unchanged(project, '至少保留一页，不能删除最后一页')
+  return commitPages(
+    project,
+    pageId,
+    project.pages.filter((candidate) => candidate.id !== pageId),
+    source,
+    `删除页面「${page.name}」`
+  )
+}
+
+export function renamePage(
+  project: PublicationProject,
+  pageId: string,
+  name: string,
+  source: HistorySource = 'manual'
+): OperationResult {
+  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
+  const page = project.pages.find((candidate) => candidate.id === pageId)
+  if (!page) return unchanged(project, `页面 ${pageId} 不存在`)
+  const trimmed = name.trim()
+  if (trimmed.length === 0) return unchanged(project, '页面名称不能为空')
+  if (trimmed === page.name) return unchanged(project, '页面名称没有变化')
+  const nextPages = project.pages.map((candidate) =>
+    candidate.id === pageId ? { ...candidate, name: trimmed } : candidate
+  )
+  return commitPages(
+    project,
+    pageId,
+    nextPages,
+    source,
+    `重命名页面「${page.name}」为「${trimmed}」`
+  )
+}
+
+export function movePage(
+  project: PublicationProject,
+  pageId: string,
+  index: number,
+  source: HistorySource = 'manual'
+): OperationResult {
+  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
+  const from = project.pages.findIndex((candidate) => candidate.id === pageId)
+  if (from < 0) return unchanged(project, `页面 ${pageId} 不存在`)
+  const to = Math.min(Math.max(Math.trunc(index), 0), project.pages.length - 1)
+  if (to === from) return unchanged(project, '页面已在目标位置')
+  const page = project.pages[from]!
+  const nextPages = [...project.pages]
+  nextPages.splice(from, 1)
+  nextPages.splice(to, 0, page)
+  return commitPages(project, pageId, nextPages, source, `移动页面「${page.name}」`)
 }
 
 // ------------------------------------------------------------ Undo / Redo
@@ -370,8 +590,7 @@ export function undo(project: PublicationProject): OperationResult {
   return {
     project: {
       ...project,
-      elements: structuredClone(entry.before.elements),
-      regions: structuredClone(entry.before.regions),
+      pages: withSnapshot(project, entry.before),
       history: { ...project.history, cursor: project.history.cursor - 1 },
       updatedAt: nowIso()
     },
@@ -385,8 +604,7 @@ export function redo(project: PublicationProject): OperationResult {
   return {
     project: {
       ...project,
-      elements: structuredClone(entry.after.elements),
-      regions: structuredClone(entry.after.regions),
+      pages: withSnapshot(project, entry.after),
       history: { ...project.history, cursor: project.history.cursor + 1 },
       updatedAt: nowIso()
     },

@@ -54,7 +54,7 @@ function createProvider(actions: ScriptedAction[]) {
 
 function createHarness(budget: AgentBudget = DEFAULT_BUDGET) {
   const project = createEmptyProject({ publicationType: 'newspaper', title: '测试刊' })
-  project.regions.push({
+  project.pages[0]?.regions.push({
     id: 'r_agent',
     type: 'agent_workspace',
     name: '工作区',
@@ -86,13 +86,13 @@ function createHarness(budget: AgentBudget = DEFAULT_BUDGET) {
     render: {
       buildDocument: (target) => ({
         html: '<html></html>',
-        width: target.canvas.width,
-        height: target.canvas.height
+        width: target.pages[0]?.canvas.width ?? 0,
+        height: target.pages[0]?.canvas.height ?? 0
       }),
       render: async (target) => ({
         filePath: join(tmpdir(), 'never-rendered.png'),
-        width: target.canvas.width,
-        height: target.canvas.height,
+        width: target.pages[0]?.canvas.width ?? 0,
+        height: target.pages[0]?.canvas.height ?? 0,
         bytes: 0
       })
     },
@@ -171,7 +171,7 @@ describe('AgentRuntime', () => {
     expect(run.toolCalls[0]?.error).toBeUndefined()
     expect(run.completedAt).toBeDefined()
     expect(run.finalChanges).toContain('新建 Text 元素')
-    expect(harness.getProject().elements).toHaveLength(1)
+    expect(harness.getProject().pages[0]?.elements).toHaveLength(1)
   })
 
   it('暂停后不再发起新的 Tool Call，恢复时重读项目状态', async () => {
@@ -206,7 +206,7 @@ describe('AgentRuntime', () => {
     expect(paused.status).toBe('paused')
     expect(runtime.status).toBe('paused')
     expect(paused.toolCalls).toHaveLength(1)
-    expect(harness.getProject().elements).toHaveLength(1)
+    expect(harness.getProject().pages[0]?.elements).toHaveLength(1)
 
     // 人工接管期间直接编辑项目，属于合法状态变更
     harness.commit(addElement(harness.getProject(), manualElement('el_human_edit'), 'manual'))
@@ -217,7 +217,7 @@ describe('AgentRuntime', () => {
     expect(resumed.status).toBe('completed')
     expect(resumed.toolCalls).toHaveLength(2)
     expect(JSON.stringify(calls[beforeResume])).toContain('el_human_edit')
-    expect(harness.getProject().elements).toHaveLength(3)
+    expect(harness.getProject().pages[0]?.elements).toHaveLength(3)
   })
 
   it('工具报错重试到 retryLimit 后升级为人工介入', async () => {
@@ -298,7 +298,7 @@ describe('AgentRuntime', () => {
 
     const run = await pending
     expect(run.status).toBe('completed')
-    expect(harness.getProject().elements).toHaveLength(0)
+    expect(harness.getProject().pages[0]?.elements).toHaveLength(0)
     expect(run.humanInterventions.some((item) => item.action === 'approved')).toBe(true)
   })
 })

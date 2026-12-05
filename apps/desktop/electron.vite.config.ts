@@ -10,6 +10,7 @@ const WORKSPACE_PACKAGES = [
   '@pressroom/agent-tools',
   '@pressroom/model-provider',
   '@pressroom/render-engine',
+  '@pressroom/field-templates',
   '@pressroom/site-xuanjian'
 ]
 

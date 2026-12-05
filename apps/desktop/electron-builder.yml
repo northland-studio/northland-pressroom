@@ -16,18 +16,24 @@ win:
   target:
     - nsis
   artifactName: ${productName}-${version}-${arch}.${ext}
+  icon: build/icon.ico
 
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
 
 mac:
   target:
     - dmg
   category: public.app-category.productivity
+  icon: build/icon.png
 
 linux:
   target:
     - AppImage
   category: Utility
+  icon: build/icon.png

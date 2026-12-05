@@ -5,6 +5,7 @@ import { DeepSeekProvider, type ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import { getModelApiKey } from './secure-store'
+import { inlineLocalImages } from './asset-inline'
 import type { SiteSession } from './site-session'
 
 export interface AgentHostDeps {
@@ -12,6 +13,12 @@ export interface AgentHostDeps {
   outDir: string
   emit: (event: AgentTimelineEvent) => void
   emitProject: (project: PublicationProject) => void
+}
+
+/** 只保留指定页：Agent 渲染单页时用，避免渲染整份项目 */
+function pageOf(project: PublicationProject, pageId: string): PublicationProject {
+  const pages = project.pages.filter((page) => page.id === pageId)
+  return { ...project, pages }
 }
 
 /**
@@ -136,8 +143,14 @@ export class AgentHost {
       },
       checks: { run: (project) => runProgrammaticChecks(project) },
       render: {
-        buildDocument: (project) => buildRenderedDocument(project),
-        render: (project, format, outDir) => renderProject({ project, format, outDir })
+        buildDocument: async (project, pageId) =>
+          buildRenderedDocument(await inlineLocalImages(project), pageId),
+        render: async (project, format, outDir, pageId) =>
+          renderProject({
+            project: await inlineLocalImages(pageId ? pageOf(project, pageId) : project),
+            format,
+            outDir
+          })
       },
       provider,
       site,

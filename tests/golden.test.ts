@@ -2,15 +2,21 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseProject } from '@pressroom/publication-schema'
-import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
+import { addPage, parseProject } from '@pressroom/publication-schema'
+import {
+  buildMultiPageDocument,
+  buildRenderedDocument,
+  renderAllPagesPng,
+  renderProject
+} from '@pressroom/render-engine'
 import { describe, expect, it } from 'vitest'
 
 /**
  * Golden Render 视觉回归。
  *
- * - 始终校验：模板渲染出的 HTML 与记录的 SHA-256 一致（布局引擎改动会立刻暴露）。
- * - 设置 PRESSROOM_RENDER_E2E=1 时额外真实渲染 PNG，校验尺寸并把产物写到 golden-renders/actual/。
+ * - 始终校验：模板第 1 页渲染出的 HTML 与记录的 SHA-256 一致（布局引擎改动会立刻暴露）。
+ * - 设置 PRESSROOM_RENDER_E2E=1 时额外真实渲染：每页一个 PNG 与一份多页 PDF，
+ *   校验尺寸并把产物写到 golden-renders/actual/。
  *
  * 更新基线：删除 templates/xuanjian-weekly/golden.html.sha256 后运行本测试会重新生成。
  */
@@ -27,11 +33,12 @@ async function loadTemplate() {
 }
 
 describe('golden render', () => {
-  it('模板渲染 HTML 与基线一致', async () => {
+  it('模板第 1 页渲染 HTML 与基线一致', async () => {
     const project = await loadTemplate()
-    const { html, width, height } = buildRenderedDocument(project)
-    expect(width).toBe(project.canvas.width)
-    expect(height).toBe(project.canvas.height)
+    const page = project.pages[0]!
+    const { html, width, height } = buildRenderedDocument(project, page.id)
+    expect(width).toBe(page.canvas.width)
+    expect(height).toBe(page.canvas.height)
 
     const digest = createHash('sha256').update(html).digest('hex')
     let baseline: string | null = null
@@ -49,20 +56,34 @@ describe('golden render', () => {
   })
 
   it.skipIf(process.env['PRESSROOM_RENDER_E2E'] !== '1')(
-    '真实渲染 PNG 尺寸与画布一致',
+    '真实渲染：每页一个 PNG，PDF 为一份多页文档',
     async () => {
-      const project = await loadTemplate()
+      const template = await loadTemplate()
+      const project = addPage(template, { name: '第 2 页' }).project
       await mkdir(actualDir, { recursive: true })
-      const result = await renderProject({
+
+      const pngs = await renderAllPagesPng(project, actualDir, 'xuanjian-weekly')
+      expect(pngs).toHaveLength(2)
+      for (const [index, png] of pngs.entries()) {
+        const canvas = project.pages[index]!.canvas
+        expect(png.width).toBe(canvas.width)
+        expect(png.height).toBe(canvas.height)
+        expect(png.bytes).toBeGreaterThan(10_000)
+        expect(png.filePath.endsWith(`xuanjian-weekly-p${index + 1}.png`)).toBe(true)
+      }
+
+      const pdf = await renderProject({
         project,
-        format: 'png',
+        format: 'pdf',
         outDir: actualDir,
-        fileName: 'xuanjian-weekly.png'
+        fileName: 'xuanjian-weekly.pdf'
       })
-      expect(result.width).toBe(project.canvas.width)
-      expect(result.height).toBe(project.canvas.height)
-      expect(result.bytes).toBeGreaterThan(10_000)
+      expect(pdf.format).toBe('pdf')
+      expect(pdf.bytes).toBeGreaterThan(10_000)
+
+      const multi = buildMultiPageDocument(project)
+      expect(multi.html).toContain('page-break-after: always')
     },
-    180_000
+    240_000
   )
 })

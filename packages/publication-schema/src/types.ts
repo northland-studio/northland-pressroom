@@ -154,8 +154,15 @@ export interface AgentState {
 }
 
 export interface ProjectSnapshot {
+  /** 快照所属页面 */
+  pageId: string
   elements: PublicationElement[]
   regions: PublicationRegion[]
+  /**
+   * 页面结构变更（新增 / 复制 / 删除 / 移动 / 重命名）时记录整份页面列表，
+   * undo / redo 直接恢复页面结构；元素与区域类变更不写该字段。
+   */
+  pages?: PublicationPage[]
 }
 
 export interface HistoryEntry {
@@ -180,9 +187,21 @@ export interface CheckResult {
   severity: CheckSeverity
   source: CheckSource
   message: string
+  /** 结果所属页面；项目级检查（如 missing_metadata）不带 */
+  pageId?: string
   elementIds?: string[]
   regionIds?: string[]
   createdAt: string
+}
+
+/** 单个版面：画布、底图、区域与元素都挂在页面上 */
+export interface PublicationPage {
+  id: string
+  name: string
+  canvas: Canvas
+  background?: BackgroundAsset
+  regions: PublicationRegion[]
+  elements: PublicationElement[]
 }
 
 export interface PublicationProject {
@@ -190,10 +209,7 @@ export interface PublicationProject {
   publicationType: string
   title: string
   issue?: string
-  canvas: Canvas
-  background?: BackgroundAsset
-  regions: PublicationRegion[]
-  elements: PublicationElement[]
+  pages: PublicationPage[]
   assets: PublicationAsset[]
   metadata: PublicationMetadata
   sourceRefs: SourceReference[]

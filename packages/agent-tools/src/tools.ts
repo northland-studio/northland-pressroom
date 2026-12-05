@@ -3,6 +3,7 @@ import { createId, nowIso } from '@pressroom/shared'
 import {
   addElement,
   deleteElement,
+  getPage,
   groupElements,
   moveElement,
   resizeElement,
@@ -16,6 +17,7 @@ import type {
   OperationResult,
   PublicationAsset,
   PublicationElement,
+  PublicationPage,
   PublicationProject,
   PublicationRegion,
   SourceKind,
@@ -33,6 +35,7 @@ import type { AgentPermission, AgentToolDefinition, AgentToolName } from './regi
  * - 读取类工具一律调用 ctx.getProject()，不缓存项目状态；
  * - 写入类工具只通过 operations 层（source: 'agent' / 'agent_batch'）修改版面，
  *   被拒绝时返回 { ok: false, reason }，不抛异常；
+ * - 版面相关的工具都接受可选 `page_id`（缺省第一页）；Agent 不能新建或删除页面；
  * - 所有返回值都是可 JSON 序列化的普通对象。
  */
 
@@ -110,19 +113,21 @@ function reliabilityOf(kind: SourceKind): 'unverified' | 'verified' {
   return kind === 'submission' ? 'unverified' : 'verified'
 }
 
-function findRegion(project: PublicationProject, regionId: string): PublicationRegion | undefined {
-  return project.regions.find((region) => region.id === regionId)
+function findRegion(page: PublicationPage, regionId: string): PublicationRegion | undefined {
+  return page.regions.find((region) => region.id === regionId)
 }
 
-function findElement(
-  project: PublicationProject,
-  elementId: string
-): PublicationElement | undefined {
-  return project.elements.find((element) => element.id === elementId)
+function findElement(page: PublicationPage, elementId: string): PublicationElement | undefined {
+  return page.elements.find((element) => element.id === elementId)
 }
 
-function nextZIndex(project: PublicationProject): number {
-  return project.elements.reduce((max, element) => Math.max(max, element.zIndex), 0) + 1
+function nextZIndex(page: PublicationPage): number {
+  return page.elements.reduce((max, element) => Math.max(max, element.zIndex), 0) + 1
+}
+
+/** 页面不存在时的统一拒绝原因（page_id 缺省表示第一页） */
+function pageFailure(pageId: string | undefined): ToolFailure {
+  return failure(`页面 ${pageId ?? ''} 不存在`)
 }
 
 function inside(outer: Box, inner: Box): boolean {
@@ -245,6 +250,9 @@ function registerImage(
 // ------------------------------------------------------------------ Schemas
 
 const emptyInputSchema = z.object({})
+
+/** 所有版面工具共用的可选页面参数：缺省第一页 */
+const pageIdSchema = z.string().min(1).optional()
 
 const layoutSchema = z.object({
   x: z.number(),
@@ -376,7 +384,7 @@ function parseVisionReport(text: string): z.infer<typeof visionReportSchema> | n
 
 const getProjectTool = defineTool({
   name: 'get_project',
-  description: '读取项目概览：画布、区域 / 元素 / 素材 / 引用数量',
+  description: '读取项目概览：页数与每页 id / 名称 / 区域与元素数量，以及素材 / 引用数量',
   permission: 'modify_workspace',
   input: emptyInputSchema,
   execute: async (_input, ctx) => {
@@ -388,11 +396,19 @@ const getProjectTool = defineTool({
       title: project.title,
       publicationType: project.publicationType,
       issue: project.issue ?? null,
-      canvas: project.canvas,
       status: project.metadata.status,
+      pageCount: project.pages.length,
+      pages: project.pages.map((page) => ({
+        id: page.id,
+        name: page.name,
+        canvas: page.canvas,
+        regions: page.regions.length,
+        elements: page.elements.length
+      })),
       counts: {
-        regions: project.regions.length,
-        elements: project.elements.length,
+        pages: project.pages.length,
+        regions: project.pages.reduce((total, page) => total + page.regions.length, 0),
+        elements: project.pages.reduce((total, page) => total + page.elements.length, 0),
         assets: project.assets.length,
         sourceRefs: project.sourceRefs.length
       },
@@ -403,38 +419,44 @@ const getProjectTool = defineTool({
 
 const getRegionsTool = defineTool({
   name: 'get_regions',
-  description: '读取区域列表（可按类型过滤），用于确认 Agent 可写范围',
+  description: '读取指定页面的区域列表（可按类型过滤），用于确认 Agent 可写范围',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     type: z.enum(['agent_workspace', 'static', 'program_field', 'human_locked']).optional()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const regions = ctx
-      .getProject()
-      .regions.filter((region) => input.type === undefined || region.type === input.type)
-    return { ok: true, regions }
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const regions = page.regions.filter(
+      (region) => input.type === undefined || region.type === input.type
+    )
+    return { ok: true, pageId: page.id, regions }
   }
 })
 
 const getElementsTool = defineTool({
   name: 'get_elements',
-  description: '读取元素列表（可按区域 / 类型过滤）',
+  description: '读取指定页面的元素列表（可按区域 / 类型过滤）',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     regionId: z.string().optional(),
     type: elementTypeSchema.optional(),
     includeHidden: z.boolean().optional()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const elements = ctx.getProject().elements.filter((element) => {
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const elements = page.elements.filter((element) => {
       if (input.regionId !== undefined && element.regionId !== input.regionId) return false
       if (input.type !== undefined && element.type !== input.type) return false
       if (input.includeHidden !== true && !element.visible) return false
       return true
     })
-    return { ok: true, elements }
+    return { ok: true, pageId: page.id, elements }
   }
 })
 
@@ -442,15 +464,16 @@ const inspectLayoutTool = defineTool({
   name: 'inspect_layout',
   description: '几何巡检：越界、溢出区域、重叠、空区域',
   permission: 'modify_workspace',
-  input: z.object({ regionId: z.string().optional() }),
+  input: z.object({ page_id: pageIdSchema, regionId: z.string().optional() }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const project = ctx.getProject()
-    const canvas: Box = { x: 0, y: 0, width: project.canvas.width, height: project.canvas.height }
-    const regionById = new Map(project.regions.map((region) => [region.id, region]))
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const canvas: Box = { x: 0, y: 0, width: page.canvas.width, height: page.canvas.height }
+    const regionById = new Map(page.regions.map((region) => [region.id, region]))
     const issues: LayoutIssue[] = []
 
-    const elements = project.elements.map((element) => {
+    const elements = page.elements.map((element) => {
       const owner = element.regionId ? regionById.get(element.regionId) : undefined
       const insideCanvas = inside(canvas, element)
       const insideRegion = owner ? inside(owner, element) : true
@@ -488,7 +511,7 @@ const inspectLayoutTool = defineTool({
       }
     })
 
-    const stackable = project.elements.filter((element) => element.visible)
+    const stackable = page.elements.filter((element) => element.visible)
     for (let i = 0; i < stackable.length; i += 1) {
       for (let j = i + 1; j < stackable.length; j += 1) {
         const a = stackable[i]
@@ -504,10 +527,10 @@ const inspectLayoutTool = defineTool({
       }
     }
 
-    const regions = project.regions
+    const regions = page.regions
       .filter((region) => input.regionId === undefined || region.id === input.regionId)
       .map((region) => {
-        const elementCount = project.elements.filter(
+        const elementCount = page.elements.filter(
           (element) => element.regionId === region.id
         ).length
         if (elementCount === 0) {
@@ -533,7 +556,8 @@ const inspectLayoutTool = defineTool({
 
     return {
       ok: true,
-      canvas: project.canvas,
+      pageId: page.id,
+      canvas: page.canvas,
       regions,
       elements,
       issues: issues.slice(0, 50),
@@ -546,9 +570,10 @@ const inspectLayoutTool = defineTool({
 
 const createTextTool = defineTool({
   name: 'create_text',
-  description: '在 agent_workspace 区域内新建文本元素',
+  description: '在指定页面的 agent_workspace 区域内新建文本元素',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     regionId: z.string().min(1),
     text: z.string(),
     style: textStyleSchema.optional(),
@@ -557,7 +582,9 @@ const createTextTool = defineTool({
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     const project = ctx.getProject()
-    const region = findRegion(project, input.regionId)
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const region = findRegion(page, input.regionId)
     if (!region) return failure(`区域 ${input.regionId} 不存在`)
     const style: ElementStyle = input.style ?? {}
     const layout = resolveLayout(region, input.layout, textHeight(input.text, style))
@@ -569,7 +596,7 @@ const createTextTool = defineTool({
       width: layout.width,
       height: layout.height,
       rotation: 0,
-      zIndex: nextZIndex(project),
+      zIndex: nextZIndex(page),
       visible: true,
       locked: false,
       content: input.text,
@@ -577,9 +604,9 @@ const createTextTool = defineTool({
       regionId: region.id,
       sourceRef: null
     }
-    const blocked = commitOperation(ctx, addElement(project, element, 'agent'))
+    const blocked = commitOperation(ctx, addElement(project, element, 'agent', page.id))
     if (blocked) return blocked
-    return { ok: true, element }
+    return { ok: true, pageId: page.id, element }
   }
 })
 
@@ -588,6 +615,7 @@ const updateTextTool = defineTool({
   description: '更新文本内容、样式或位置',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     elementId: z.string().min(1),
     regionId: z.string().min(1).optional(),
     text: z.string().optional(),
@@ -597,7 +625,9 @@ const updateTextTool = defineTool({
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     const project = ctx.getProject()
-    const element = findElement(project, input.elementId)
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const element = findElement(page, input.elementId)
     if (!element) return failure(`元素 ${input.elementId} 不存在`)
     const patch: Partial<Omit<PublicationElement, 'id'>> = {}
     if (input.text !== undefined) patch.content = input.text
@@ -610,7 +640,7 @@ const updateTextTool = defineTool({
     }
     if (input.regionId !== undefined) {
       // 目标区域必须仍然是 Agent 工作区，避免把元素挪进人工锁定区域
-      const target = findRegion(project, input.regionId)
+      const target = findRegion(page, input.regionId)
       if (!target) return failure(`区域 ${input.regionId} 不存在`)
       if (target.locked || target.type !== 'agent_workspace') {
         return failure(`区域「${target.name}」不是 Agent 可写工作区`)
@@ -618,21 +648,27 @@ const updateTextTool = defineTool({
       patch.regionId = target.id
     }
     if (Object.keys(patch).length === 0) return failure('没有需要更新的字段')
-    const blocked = commitOperation(ctx, updateElement(project, input.elementId, patch, 'agent'))
+    const blocked = commitOperation(
+      ctx,
+      updateElement(project, input.elementId, patch, 'agent', page.id)
+    )
     if (blocked) return blocked
+    const updated = getPage(ctx.getProject(), page.id)
     return {
       ok: true,
+      pageId: page.id,
       elementId: input.elementId,
-      element: findElement(ctx.getProject(), input.elementId) ?? null
+      element: (updated && findElement(updated, input.elementId)) ?? null
     }
   }
 })
 
 const createImageTool = defineTool({
   name: 'create_image',
-  description: '在 agent_workspace 区域内新建图片元素，并登记素材与来源引用',
+  description: '在指定页面的 agent_workspace 区域内新建图片元素，并登记素材与来源引用',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     regionId: z.string().min(1),
     uri: z.string().min(1),
     name: z.string().optional(),
@@ -644,7 +680,9 @@ const createImageTool = defineTool({
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     const project = ctx.getProject()
-    const region = findRegion(project, input.regionId)
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const region = findRegion(page, input.regionId)
     if (!region) return failure(`区域 ${input.regionId} 不存在`)
     const sourceRef = input.source ? createSourceRef(input.source) : null
     const layout = resolveLayout(region, input.layout, Math.round(region.width * 0.5625))
@@ -656,7 +694,7 @@ const createImageTool = defineTool({
       width: layout.width,
       height: layout.height,
       rotation: 0,
-      zIndex: nextZIndex(project),
+      zIndex: nextZIndex(page),
       visible: true,
       locked: false,
       content: input.uri,
@@ -664,7 +702,7 @@ const createImageTool = defineTool({
       regionId: region.id,
       sourceRef: sourceRef?.id ?? null
     }
-    const blocked = commitOperation(ctx, addElement(project, element, 'agent'))
+    const blocked = commitOperation(ctx, addElement(project, element, 'agent', page.id))
     if (blocked) return blocked
     const asset = registerImage(ctx, {
       uri: input.uri,
@@ -672,7 +710,13 @@ const createImageTool = defineTool({
       asset: input.asset,
       sourceRef
     })
-    return { ok: true, element, assetId: asset.id, sourceRefId: sourceRef?.id ?? null }
+    return {
+      ok: true,
+      pageId: page.id,
+      element,
+      assetId: asset.id,
+      sourceRefId: sourceRef?.id ?? null
+    }
   }
 })
 
@@ -681,6 +725,7 @@ const updateImageTool = defineTool({
   description: '更新图片 uri、样式或位置，并登记素材与来源引用',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     elementId: z.string().min(1),
     uri: z.string().min(1).optional(),
     name: z.string().optional(),
@@ -692,7 +737,9 @@ const updateImageTool = defineTool({
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     const project = ctx.getProject()
-    const element = findElement(project, input.elementId)
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const element = findElement(page, input.elementId)
     if (!element) return failure(`元素 ${input.elementId} 不存在`)
     const sourceRef = input.source ? createSourceRef(input.source) : null
     const patch: Partial<Omit<PublicationElement, 'id'>> = {}
@@ -706,7 +753,10 @@ const updateImageTool = defineTool({
     }
     if (sourceRef) patch.sourceRef = sourceRef.id
     if (Object.keys(patch).length === 0) return failure('没有需要更新的字段')
-    const blocked = commitOperation(ctx, updateElement(project, input.elementId, patch, 'agent'))
+    const blocked = commitOperation(
+      ctx,
+      updateElement(project, input.elementId, patch, 'agent', page.id)
+    )
     if (blocked) return blocked
 
     let assetId: string | null = null
@@ -724,7 +774,13 @@ const updateImageTool = defineTool({
         sourceRefs: [...current.sourceRefs, sourceRef]
       }))
     }
-    return { ok: true, elementId: input.elementId, assetId, sourceRefId: sourceRef?.id ?? null }
+    return {
+      ok: true,
+      pageId: page.id,
+      elementId: input.elementId,
+      assetId,
+      sourceRefId: sourceRef?.id ?? null
+    }
   }
 })
 
@@ -732,15 +788,23 @@ const moveElementTool = defineTool({
   name: 'move_element',
   description: '移动元素（编组会带动子元素）',
   permission: 'modify_workspace',
-  input: z.object({ elementId: z.string().min(1), x: z.number(), y: z.number() }),
+  input: z.object({
+    page_id: pageIdSchema,
+    elementId: z.string().min(1),
+    x: z.number(),
+    y: z.number()
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
     const blocked = commitOperation(
       ctx,
-      moveElement(ctx.getProject(), input.elementId, input.x, input.y, 'agent')
+      moveElement(project, input.elementId, input.x, input.y, 'agent', page.id)
     )
     if (blocked) return blocked
-    return { ok: true, elementId: input.elementId, x: input.x, y: input.y }
+    return { ok: true, pageId: page.id, elementId: input.elementId, x: input.x, y: input.y }
   }
 })
 
@@ -749,18 +813,28 @@ const resizeElementTool = defineTool({
   description: '调整元素尺寸',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     elementId: z.string().min(1),
     width: z.number().positive(),
     height: z.number().positive()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
     const blocked = commitOperation(
       ctx,
-      resizeElement(ctx.getProject(), input.elementId, input.width, input.height, 'agent')
+      resizeElement(project, input.elementId, input.width, input.height, 'agent', page.id)
     )
     if (blocked) return blocked
-    return { ok: true, elementId: input.elementId, width: input.width, height: input.height }
+    return {
+      ok: true,
+      pageId: page.id,
+      elementId: input.elementId,
+      width: input.width,
+      height: input.height
+    }
   }
 })
 
@@ -768,15 +842,22 @@ const rotateElementTool = defineTool({
   name: 'rotate_element',
   description: '旋转元素（角度制）',
   permission: 'modify_workspace',
-  input: z.object({ elementId: z.string().min(1), rotation: z.number() }),
+  input: z.object({
+    page_id: pageIdSchema,
+    elementId: z.string().min(1),
+    rotation: z.number()
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
     const blocked = commitOperation(
       ctx,
-      rotateElement(ctx.getProject(), input.elementId, input.rotation, 'agent')
+      rotateElement(project, input.elementId, input.rotation, 'agent', page.id)
     )
     if (blocked) return blocked
-    return { ok: true, elementId: input.elementId, rotation: input.rotation }
+    return { ok: true, pageId: page.id, elementId: input.elementId, rotation: input.rotation }
   }
 })
 
@@ -785,10 +866,16 @@ const deleteElementTool = defineTool({
   description: '删除元素（高风险，必须人工批准）',
   permission: 'modify_workspace',
   requiresApproval: true,
-  input: z.object({ elementId: z.string().min(1), reason: z.string().optional() }),
+  input: z.object({
+    page_id: pageIdSchema,
+    elementId: z.string().min(1),
+    reason: z.string().optional()
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const element = findElement(ctx.getProject(), input.elementId)
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const element = findElement(page, input.elementId)
     if (!element) return failure(`元素 ${input.elementId} 不存在`)
     const approved = await ctx.requestApproval({
       title: '删除元素',
@@ -796,9 +883,15 @@ const deleteElementTool = defineTool({
     })
     if (!approved) return failure('approval_denied')
     // 批准期间人工可能已经改动项目，删除前重新读取
-    const blocked = commitOperation(ctx, deleteElement(ctx.getProject(), input.elementId, 'agent'))
+    const project = ctx.getProject()
+    const current = getPage(project, input.page_id)
+    if (!current) return pageFailure(input.page_id)
+    const blocked = commitOperation(
+      ctx,
+      deleteElement(project, input.elementId, 'agent', current.id)
+    )
     if (blocked) return blocked
-    return { ok: true, elementId: input.elementId }
+    return { ok: true, pageId: current.id, elementId: input.elementId }
   }
 })
 
@@ -806,21 +899,32 @@ const groupElementsTool = defineTool({
   name: 'group_elements',
   description: '把多个元素编组',
   permission: 'modify_workspace',
-  input: z.object({ elementIds: z.array(z.string().min(1)).min(2) }),
+  input: z.object({
+    page_id: pageIdSchema,
+    elementIds: z.array(z.string().min(1)).min(2)
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const blocked = commitOperation(ctx, groupElements(ctx.getProject(), input.elementIds, 'agent'))
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const blocked = commitOperation(ctx, groupElements(project, input.elementIds, 'agent', page.id))
     if (blocked) return blocked
     const wanted = new Set(input.elementIds)
-    const group = ctx
-      .getProject()
-      .elements.filter((element) => element.type === 'Group')
+    const updated = getPage(ctx.getProject(), page.id)
+    const group = updated?.elements
+      .filter((element) => element.type === 'Group')
       .reverse()
       .find((element) => {
         const children = element.children ?? []
         return children.length === wanted.size && children.every((id) => wanted.has(id))
       })
-    return { ok: true, groupId: group?.id ?? null, elementIds: input.elementIds }
+    return {
+      ok: true,
+      pageId: page.id,
+      groupId: group?.id ?? null,
+      elementIds: input.elementIds
+    }
   }
 })
 
@@ -828,12 +932,15 @@ const ungroupElementsTool = defineTool({
   name: 'ungroup_elements',
   description: '解除编组（子元素保留）',
   permission: 'modify_workspace',
-  input: z.object({ groupId: z.string().min(1) }),
+  input: z.object({ page_id: pageIdSchema, groupId: z.string().min(1) }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const blocked = commitOperation(ctx, ungroupElements(ctx.getProject(), input.groupId, 'agent'))
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const blocked = commitOperation(ctx, ungroupElements(project, input.groupId, 'agent', page.id))
     if (blocked) return blocked
-    return { ok: true, groupId: input.groupId }
+    return { ok: true, pageId: page.id, groupId: input.groupId }
   }
 })
 
@@ -873,13 +980,16 @@ const createLayoutPlanTool = defineTool({
   description: '按区域生成结构化版面方案（不修改项目），返回元素规格数组',
   permission: 'modify_workspace',
   input: z.object({
+    page_id: pageIdSchema,
     regionId: z.string().min(1),
     items: z.array(planItemSchema).min(1),
     gap: z.number().min(0).optional()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const region = findRegion(ctx.getProject(), input.regionId)
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const region = findRegion(page, input.regionId)
     if (!region) return failure(`区域 ${input.regionId} 不存在`)
     const gap = input.gap ?? 16
     const available = region.height - gap * (input.items.length - 1)
@@ -910,6 +1020,7 @@ const createLayoutPlanTool = defineTool({
     return {
       ok: true,
       plan: {
+        pageId: page.id,
         regionId: region.id,
         region: { x: region.x, y: region.y, width: region.width, height: region.height },
         specs,
@@ -925,10 +1036,12 @@ const applyLayoutPlanTool = defineTool({
   name: 'apply_layout_plan',
   description: '应用版面方案；任何规格超出所属区域时只能请求人工调整区域，Agent 不得自行改区域',
   permission: 'modify_workspace',
-  input: z.object({ specs: z.array(planSpecSchema).min(1) }),
+  input: z.object({ page_id: pageIdSchema, specs: z.array(planSpecSchema).min(1) }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const regions = new Map(ctx.getProject().regions.map((region) => [region.id, region]))
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const regions = new Map(page.regions.map((region) => [region.id, region]))
     const missing = [...new Set(input.specs.map((spec) => spec.regionId))].filter(
       (regionId) => !regions.has(regionId)
     )
@@ -958,6 +1071,8 @@ const applyLayoutPlanTool = defineTool({
     const created: string[] = []
     for (const spec of input.specs) {
       const current = ctx.getProject()
+      const currentPage = getPage(current, page.id)
+      if (!currentPage) return { ...pageFailure(page.id), created }
       const element: PublicationElement = {
         id: createId('el'),
         type: spec.type,
@@ -966,7 +1081,7 @@ const applyLayoutPlanTool = defineTool({
         width: spec.width,
         height: spec.height,
         rotation: 0,
-        zIndex: nextZIndex(current),
+        zIndex: nextZIndex(currentPage),
         visible: true,
         locked: false,
         content: spec.content ?? '',
@@ -974,11 +1089,14 @@ const applyLayoutPlanTool = defineTool({
         regionId: spec.regionId,
         sourceRef: spec.sourceRef ?? null
       }
-      const blocked = commitOperation(ctx, addElement(current, element, 'agent_batch'))
+      const blocked = commitOperation(
+        ctx,
+        addElement(current, element, 'agent_batch', currentPage.id)
+      )
       if (blocked) return { ...blocked, created }
       created.push(element.id)
     }
-    return { ok: true, created }
+    return { ok: true, pageId: page.id, created }
   }
 })
 
@@ -986,19 +1104,26 @@ const applyLayoutPlanTool = defineTool({
 
 const renderPageTool = defineTool({
   name: 'render_page',
-  description: '把当前项目渲染为 PNG / PDF',
+  description: '把当前项目渲染为 PNG / PDF（PNG 可指定页面，PDF 为全部页）',
   permission: 'render',
-  input: z.object({ format: z.enum(['png', 'pdf']).default('png') }),
+  input: z.object({
+    page_id: pageIdSchema,
+    format: z.enum(['png', 'pdf']).default('png')
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const rendered = await ctx.render.render(ctx.getProject(), input.format, ctx.outDir)
-    return { ok: true, format: input.format, ...rendered }
+    const project = ctx.getProject()
+    if (input.page_id !== undefined && !getPage(project, input.page_id)) {
+      return pageFailure(input.page_id)
+    }
+    const rendered = await ctx.render.render(project, input.format, ctx.outDir, input.page_id)
+    return { ok: true, format: input.format, pageId: input.page_id ?? null, ...rendered }
   }
 })
 
 const runProgrammaticCheckTool = defineTool({
   name: 'run_programmatic_check',
-  description: '运行程序化检查（溢出、重叠、缺图等）',
+  description: '运行程序化检查（溢出、重叠、缺图等），覆盖项目里的每一页',
   permission: 'run_check',
   input: emptyInputSchema,
   execute: async (_input, ctx) => {
@@ -1009,12 +1134,16 @@ const runProgrammaticCheckTool = defineTool({
 
 const runVisualCheckTool = defineTool({
   name: 'run_visual_check',
-  description: '渲染 PNG 并调用视觉模型检查版面观感',
+  description: '渲染指定页面的 PNG 并调用视觉模型检查版面观感',
   permission: 'run_check',
-  input: z.object({ focus: z.string().optional() }),
+  input: z.object({ page_id: pageIdSchema, focus: z.string().optional() }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
-    const rendered = await ctx.render.render(ctx.getProject(), 'png', ctx.outDir)
+    const project = ctx.getProject()
+    if (input.page_id !== undefined && !getPage(project, input.page_id)) {
+      return pageFailure(input.page_id)
+    }
+    const rendered = await ctx.render.render(project, 'png', ctx.outDir, input.page_id)
     const bytes = await readFile(rendered.filePath)
     const dataUrl = `data:image/png;base64,${bytes.toString('base64')}`
     ctx.emit({
@@ -1059,6 +1188,7 @@ const runVisualCheckTool = defineTool({
     })
     return {
       ok: true,
+      pageId: input.page_id ?? null,
       filePath: rendered.filePath,
       width: rendered.width,
       height: rendered.height,

@@ -6,7 +6,8 @@
  */
 import { mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { buildRenderedDocument } from './document'
+import type { PublicationProject } from '@pressroom/publication-schema'
+import { buildMultiPageDocument, buildRenderedDocument } from './document'
 import type { RenderFormat, RenderRequest, RenderResult } from './types'
 
 interface PlaywrightPage {
@@ -58,10 +59,19 @@ function resolveFileName(fileName: string | undefined, format: RenderFormat): st
   return trimmed.toLowerCase().endsWith(`.${format}`) ? trimmed : `${trimmed}.${format}`
 }
 
+/**
+ * 真实渲染。
+ *
+ * - `pdf`：所有页拼成一份多页 PDF。
+ * - `png`：只渲染第一页；需要每页一个文件时用 `renderAllPagesPng`。
+ */
 export async function renderProject(request: RenderRequest): Promise<RenderResult> {
   const { format, outDir } = request
   const scale = request.scale ?? 1
-  const document = buildRenderedDocument(request.project)
+  const document =
+    format === 'pdf'
+      ? buildMultiPageDocument(request.project)
+      : buildRenderedDocument(request.project)
   const { width, height } = document
 
   await mkdir(outDir, { recursive: true })
@@ -96,4 +106,40 @@ export async function renderProject(request: RenderRequest): Promise<RenderResul
     bytes: info.size,
     renderedAt: new Date().toISOString()
   }
+}
+
+/** 每页一个 PNG：`${baseName}-p1.png`、`${baseName}-p2.png`…… */
+export async function renderAllPagesPng(
+  project: PublicationProject,
+  outDir: string,
+  baseName: string,
+  scale = 1
+): Promise<RenderResult[]> {
+  await mkdir(outDir, { recursive: true })
+
+  const { chromium } = await loadPlaywright()
+  const browser = await chromium.launch({ headless: true })
+  const results: RenderResult[] = []
+  try {
+    const page = await browser.newPage({ deviceScaleFactor: scale })
+    for (const [index, projectPage] of project.pages.entries()) {
+      const document = buildRenderedDocument(project, projectPage.id)
+      page.setViewportSize({ width: document.width, height: document.height })
+      await page.setContent(document.html, { waitUntil: 'load' })
+      const filePath = join(outDir, `${baseName}-p${index + 1}.png`)
+      await page.screenshot({ path: filePath, fullPage: false })
+      const info = await stat(filePath)
+      results.push({
+        format: 'png',
+        filePath,
+        width: Math.round(document.width * scale),
+        height: Math.round(document.height * scale),
+        bytes: info.size,
+        renderedAt: new Date().toISOString()
+      })
+    }
+  } finally {
+    await browser.close()
+  }
+  return results
 }

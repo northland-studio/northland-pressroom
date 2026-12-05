@@ -107,22 +107,28 @@ function compact(value: unknown, max = MAX_RESULT_CHARS): string {
 }
 
 function summarizeProject(project: PublicationProject): string {
-  const regions = project.regions.map(
-    (region) =>
-      `${region.id}|${region.type}|${region.name}|${region.x},${region.y},${region.width}x${region.height}${
-        region.locked ? '|locked' : ''
-      }`
-  )
-  const elements = project.elements.map(
-    (element) =>
-      `${element.id}|${element.type}|${element.x},${element.y},${element.width}x${element.height}|region=${
-        element.regionId ?? '-'
-      }|${element.content.slice(0, 40)}`
-  )
+  const pages = project.pages.map((page) => {
+    const regions = page.regions.map(
+      (region) =>
+        `${region.id}|${region.type}|${region.name}|${region.x},${region.y},${region.width}x${region.height}${
+          region.locked ? '|locked' : ''
+        }`
+    )
+    const elements = page.elements.map(
+      (element) =>
+        `${element.id}|${element.type}|${element.x},${element.y},${element.width}x${element.height}|region=${
+          element.regionId ?? '-'
+        }|${element.content.slice(0, 40)}`
+    )
+    return [
+      `页面 ${page.id}「${page.name}」画布 ${page.canvas.width}x${page.canvas.height}${page.canvas.unit}`,
+      `区域（${regions.length}）：${regions.join(' ; ') || '无'}`,
+      `元素（${elements.length}）：${elements.join(' ; ') || '无'}`
+    ].join('\n')
+  })
   return [
-    `项目 ${project.id}「${project.title}」画布 ${project.canvas.width}x${project.canvas.height}${project.canvas.unit}`,
-    `区域（${regions.length}）：${regions.join(' ; ') || '无'}`,
-    `元素（${elements.length}）：${elements.join(' ; ') || '无'}`,
+    `项目 ${project.id}「${project.title}」共 ${project.pages.length} 页`,
+    ...pages,
     `素材 ${project.assets.length} 个，来源引用 ${project.sourceRefs.length} 条，更新时间 ${project.updatedAt}`
   ].join('\n')
 }
@@ -195,10 +201,12 @@ export class AgentRuntime {
     this.transition('resuming')
     // 恢复时必须重读项目状态：暂停期间的人工编辑是合法状态变更
     const project = this.deps.ctx.getProject()
+    const elements = project.pages.reduce((total, page) => total + page.elements.length, 0)
+    const regions = project.pages.reduce((total, page) => total + page.regions.length, 0)
     this.emit({
       kind: 'state',
       title: '恢复运行',
-      detail: `已重新读取项目状态：${project.elements.length} 个元素 / ${project.regions.length} 个区域`,
+      detail: `已重新读取项目状态：${project.pages.length} 页 / ${elements} 个元素 / ${regions} 个区域`,
       status: 'done'
     })
     this.pauseRequested = false

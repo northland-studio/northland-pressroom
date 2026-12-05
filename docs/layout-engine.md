@@ -57,7 +57,10 @@ export type ProgrammaticCheckKind =
   | 'missing_metadata'
   | 'invalid_page_number'
 
-export type ProgrammaticCheck = (project: PublicationProject) => CheckResult[]
+/** 检查目标：整个项目（取第一页 + 项目级数据）或单个页面 */
+export type CheckTarget = PublicationProject | PublicationPage
+
+export type ProgrammaticCheck = (target: CheckTarget) => CheckResult[]
 
 export const PROGRAMMATIC_CHECKS: readonly ProgrammaticCheck[] // 上表顺序的 12 个函数
 
@@ -81,9 +84,11 @@ export function runProgrammaticChecks(project: PublicationProject): CheckResult[
 | `checkMissingMetadata`        | `missing_metadata`         |
 | `checkInvalidPageNumber`      | `invalid_page_number`      |
 
-`runProgrammaticChecks` 按 `PROGRAMMATIC_CHECKS` 顺序执行后 `flatMap`，再按 `kind` → `elementIds[0]` → `regionIds[0]` → `message` 字典序稳定排序。
+**多页语义**：
 
-每条 `CheckResult` 由 `createCheck()` 构造：`id = createId('chk')`、`source = 'programmatic'`、`createdAt = nowIso()`；`elementIds` / `regionIds` 仅在非空时写入。
+- 每个检查函数都接受项目或单个页面。传入项目时取第一页并带上项目级数据（`assets` / `sourceRefs` / `metadata` / `issue`）；只传页面时 `assets` 视为空，且 `invalid_source_reference` 与 `missing_metadata` 直接返回 `[]`（来源引用与元数据是项目级数据，缺了无法判定）。
+- `runProgrammaticChecks(project)` 对 `project.pages` **每一页各跑一遍 12 类检查**，结果按页面顺序拼接、页内按 `kind` → `elementIds[0]` → `regionIds[0]` → `message` 字典序稳定排序。
+- 每条 `CheckResult` 由 `createCheck()` 构造：`id = createId('chk')`、`source = 'programmatic'`、`pageId = page.id`、`createdAt = nowIso()`；`elementIds` / `regionIds` 仅在非空时写入。
 
 ---
 
@@ -91,10 +96,10 @@ export function runProgrammaticChecks(project: PublicationProject): CheckResult[
 
 | #   | `kind`                     | severity         | 触发条件                                                                                                                                                                     | 作用范围        |
 | --- | -------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| 1   | `bounds`                   | `error`          | 元素未完全落在画布框 `(0, 0, canvas.width, canvas.height)` 内；message 给出各方向溢出像素                                                                                    | 仅可见元素      |
+| 1   | `bounds`                   | `error`          | 元素未完全落在该页画布框 `(0, 0, canvas.width, canvas.height)` 内；message 给出各方向溢出像素                                                                                | 仅可见元素      |
 | 2   | `overflow`                 | `error`          | 元素有归属区域（按 `regionId` 查到）且未完全落在该区域内；无归属区域的元素跳过                                                                                               | 仅可见元素      |
-| 3   | `region_boundary`          | `error`          | `element.regionId !== null` 且该 id 不在 `project.regions` 中                                                                                                                | 全部元素        |
-| 4   | `element_collision`        | `error`          | 两个可见元素重叠面积 `> COLLISION_AREA_TOLERANCE`（4 px²）；Group 与其子元素对、任意一方为 `Divider` 的对被排除；`elementIds` 升序排列                                       | 仅可见元素      |
+| 3   | `region_boundary`          | `error`          | `element.regionId !== null` 且该 id 不在**同一页**的 `regions` 中                                                                                                            | 全部元素        |
+| 4   | `element_collision`        | `error`          | 同页两个可见元素重叠面积 `> COLLISION_AREA_TOLERANCE`（4 px²）；Group 与其子元素对、任意一方为 `Divider` 的对被排除；`elementIds` 升序排列                                   | 仅可见元素      |
 | 5   | `locked_region_violation`  | `error`          | 未锁定（`locked === false`）的可见元素占据受保护区域（`locked` / `static` / `human_locked`）                                                                                 | 仅可见元素      |
 | 6   | `missing_asset`            | `error`          | `Image` 元素 `content` 为空；或 `content` 形如资产 id（`/^[A-Za-z0-9_-]+$/`）但不在 `project.assets` 中                                                                      | 全部元素        |
 | 7   | `broken_image`             | `error`          | `Image` 元素 `content` 非空、不是资产 id 形态、且不是可用的图片引用（`http://` / `https://` / `data:image/` / `file://` 前缀，或去掉 `?`/`#` 后以图片扩展名结尾）            | 全部元素        |
@@ -103,6 +108,8 @@ export function runProgrammaticChecks(project: PublicationProject): CheckResult[
 | 10  | `invalid_source_reference` | `error` / `info` | 元素 `sourceRef` 指向不存在的 `sourceRefs[].id` → `error`；`sourceRefs` 中未被任何元素或资产引用 → `info`                                                                    | 全部元素 + 资产 |
 | 11  | `missing_metadata`         | `warning`        | `metadata.publicationType` 或 `metadata.title` 为空；`project.issue` 已定义但 `metadata.issue` 为空；`metadata.status` 不在 `draft/review/approved/published/unpublished` 内 | 项目级          |
 | 12  | `invalid_page_number`      | `error`          | `PageNumber` 元素 `content` 不匹配 `/^[1-9]\d*$/`（必须正整数）                                                                                                              | 全部元素        |
+
+区域与元素都按页隔离：跨页的 `regionId` 视为悬空（`region_boundary`），跨页元素之间不做碰撞判定。`missing_metadata` 属于项目级检查，会在每一页各产出一条带 `pageId` 的结果。
 
 可用的图片扩展名（`IMAGE_EXTENSIONS`）：`.png` `.jpg` `.jpeg` `.gif` `.webp` `.bmp` `.svg` `.avif` `.tif` `.tiff`。
 
@@ -116,7 +123,8 @@ export function runProgrammaticChecks(project: PublicationProject): CheckResult[
 - **碰撞排除项**：Group 与其 `children` 之间的天然重叠不算碰撞；`Divider` 是装饰性分隔线，允许压在内容之上；重叠面积 `≤ 4 px²` 视为贴边，不算碰撞。
 - **区域归属按 `regionId` 或几何相交**：`occupiesRegion(element, region) = element.regionId === region.id || intersects(toBox(region), toBox(element))`，用于 `locked_region_violation` 与 `empty_required_region`，因此"没写 `regionId` 但压在区域上"的元素也会被捕获。注意这与 [publication-schema.md](./publication-schema.md) 中 Agent 写入边界（只按 `regionId` 判定）口径不同：写入放行不代表检查通过。
 - **文本溢出是启发式估算**：`estimateTextHeight()` 取 `style.fontSize ?? 16`、`style.lineHeight ?? 1.5`、字宽系数 `CHAR_WIDTH_RATIO = 1`（中文出版场景按全角字符 1em 估算），`advance = fontSize * 1 + (letterSpacing ?? 0)`，每行字数 `max(1, floor(width / advance))`，按 `\n` 分段、每段至少 1 行，总高度 `lines * fontSize * lineHeight`。超出框高超过 4 px 才报 `warning`。真实排版以渲染结果为准。
-- **纯函数**：所有检查不修改传入的 `project`（`checks.test.ts` 断言序列化前后一致），不写文件、不读文件、不访问网络、不读取渲染产物。
+- **纯函数**：所有检查不修改传入的 `project` / `page`（`checks.test.ts` 断言序列化前后一致），不写文件、不读文件、不访问网络、不读取渲染产物。
+- **按页隔离**：区域与元素都在页面内解析，跨页引用不会被误判为同一页的内容；`CheckResult.pageId` 让 UI 与 Agent 能把问题定位回具体页面。
 
 ---
 

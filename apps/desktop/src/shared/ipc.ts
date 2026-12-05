@@ -8,6 +8,13 @@ export interface ProviderConfig {
   hasApiKey: boolean
 }
 
+export interface ImportedImage {
+  uri: string
+  width: number
+  height: number
+  name: string
+}
+
 export interface ProjectFile {
   filePath: string
   project: PublicationProject
@@ -38,14 +45,28 @@ export interface PressroomApi {
       publicationType: string
       title: string
       issue?: string
+      canvas?: { width: number; height: number; unit: 'px' | 'mm'; dpi?: number }
     }): Promise<ProjectFile | null>
     open(): Promise<ProjectFile | null>
     openPath(filePath: string): Promise<ProjectFile>
     save(project: PublicationProject, filePath?: string): Promise<ProjectFile | null>
-    exportPng(project: PublicationProject): Promise<{ filePath: string } | null>
+    importBackground(
+      filePath: string | null
+    ): Promise<{ uri: string; width: number; height: number; name: string } | null>
+    /** Office 式插入：弹文件选择框，复制进项目 .assets */
+    insertImages(filePath: string | null): Promise<ImportedImage[] | null>
+    /** 拖拽文件到画布时导入 */
+    importImagePaths(filePath: string | null, sources: string[]): Promise<ImportedImage[]>
+    /** Ctrl+V 粘贴剪贴板图片 */
+    pasteImage(filePath: string | null): Promise<ImportedImage | null>
+    /** 导出全部页：每页一个 PNG，写入用户选择的目录 */
+    exportPng(project: PublicationProject): Promise<{ filePaths: string[] } | null>
+    /** 导出一份多页 PDF */
     exportPdf(project: PublicationProject): Promise<{ filePath: string } | null>
+    /** 预览单页（缺省第一页） */
     previewHtml(
-      project: PublicationProject
+      project: PublicationProject,
+      pageId?: string
     ): Promise<{ html: string; width: number; height: number }>
     /** Agent 运行期间主进程推送权威项目状态 */
     onUpdated(listener: (project: PublicationProject) => void): () => void
@@ -87,6 +108,20 @@ export interface PressroomApi {
     }>
     unpublish(postId: number): Promise<void>
   }
+  window: {
+    minimize(): Promise<void>
+    toggleMaximize(): Promise<boolean>
+    close(): Promise<void>
+    isMaximized(): Promise<boolean>
+    onMaximizedChanged(listener: (maximized: boolean) => void): () => void
+  }
+  fonts: {
+    list(): Promise<string[]>
+  }
+  files: {
+    /** 拖拽进来的 File 对象 → 本地路径（Electron 32+ 用 webUtils） */
+    pathForFile(file: File): string
+  }
 }
 
 export const IPC = {
@@ -97,6 +132,11 @@ export const IPC = {
   projectExportPng: 'project:export-png',
   projectExportPdf: 'project:export-pdf',
   projectPreviewHtml: 'project:preview-html',
+  projectImportBackground: 'project:import-background',
+  projectInsertImages: 'project:insert-images',
+  projectImportImagePaths: 'project:import-image-paths',
+  projectPasteImage: 'project:paste-image',
+  fontsList: 'fonts:list',
   projectUpdated: 'project:updated',
   settingsGetProvider: 'settings:get-provider',
   settingsSetApiKey: 'settings:set-api-key',
@@ -118,5 +158,10 @@ export const IPC = {
   siteRetrieveRag: 'site:retrieve-rag',
   siteUploadFile: 'site:upload-file',
   sitePublish: 'site:publish',
-  siteUnpublish: 'site:unpublish'
+  siteUnpublish: 'site:unpublish',
+  windowMinimize: 'window:minimize',
+  windowToggleMaximize: 'window:toggle-maximize',
+  windowClose: 'window:close',
+  windowIsMaximized: 'window:is-maximized',
+  windowMaximizedChanged: 'window:maximized-changed'
 } as const

@@ -69,16 +69,22 @@ running → completed | failed | cancelled
 约定：
 
 - 每个工具先检查 `ctx.shouldStop()`，为真时返回 `{ ok: false, reason: 'agent_stopped' }`。
-- 写操作一律走 `publication-schema` 的 operations（`source: 'agent'`，布局方案用 `'agent_batch'`）；`changed === false` 时返回 `{ ok: false, reason }`，不抛异常。
+- 版面相关的工具（读 / 写 / 巡检 / 渲染）都接受可选 `page_id`，缺省第一页；页面不存在时返回 `{ ok: false, reason: '页面 X 不存在' }`。
+- 写操作一律走 `publication-schema` 的 operations（`source: 'agent'`，布局方案用 `'agent_batch'`，并把 `page_id` 透传成 `pageId`）；`changed === false` 时返回 `{ ok: false, reason }`，不抛异常。
 - Agent **不能**新建区域、不能调整区域尺寸；空间不足时只能 `request_human_approval`。
+- Agent **不能**新建、复制、删除、移动或重命名页面：页面结构属于人工权限，没有任何工具暴露这些动作，operations 层也会直接拒绝 Agent 来源。
+- `get_project` 返回页面摘要（`pageCount` 与每页 `id` / `name` / `canvas` / 区域数 / 元素数），Agent 先读摘要再决定操作哪一页。
+- `run_programmatic_check` 覆盖项目里的每一页，结果带 `pageId`。
 - 需要人工确认的工具：`delete_element`、`request_human_approval`，以及 `apply_layout_plan`（当方案中任一元素超出所属区域时）。
-- `run_visual_check` 先真实渲染 PNG，再把图片以 `data:image/png;base64,...` 交给视觉模型，要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）。
+- `run_visual_check` 先真实渲染指定页的 PNG，再把图片以 `data:image/png;base64,...` 交给视觉模型，要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）。
 
 ## 六、写入边界
 
 - Agent 只能修改 `agent_workspace` 区域内、且未锁定的元素。
 - `static`、`program_field`、`human_locked` 区域与任何 `locked` 元素一律拒绝，返回拒绝原因。
 - 没有 `regionId` 的元素视为越界，Agent 不得创建。
+- 写入只在 `page_id` 指向的那一页内解析区域与元素；跨页的 `regionId` 不成立。
+- 页面结构（新增 / 复制 / 删除 / 移动 / 重命名）只能由人工完成。
 - 越界时不抛异常，而是把原因交回模型，由模型决定换工具或请求人工处理。
 
 ## 七、来源与引用

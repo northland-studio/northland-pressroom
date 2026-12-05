@@ -1,13 +1,18 @@
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { copyFile, mkdir } from 'node:fs/promises'
+import { basename, dirname, extname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { BrowserWindow, dialog, ipcMain, nativeImage } from 'electron'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
-import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
+import { buildRenderedDocument, renderAllPagesPng, renderProject } from '@pressroom/render-engine'
 import type { SubmissionQuery } from '@pressroom/site-xuanjian'
 import { IPC, type ProviderConfig } from '../shared/ipc'
 import { AgentHost } from './agent-host'
+import { inlineLocalImages } from './asset-inline'
+import { scanSystemFonts } from './font-list'
+import { importImageFromPath, pickAndImportImages, saveClipboardImage } from './image-insert'
 import { loadProjectFile, saveProjectFile } from './project-store'
 import { clearModelApiKey, hasModelApiKey, setModelApiKey } from './secure-store'
 import { SiteSession } from './site-session'
@@ -27,7 +32,15 @@ function emitToRenderer(channel: string, payload: unknown): void {
 export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.projectCreate,
-    async (_event, input: { publicationType: string; title: string; issue?: string }) => {
+    async (
+      _event,
+      input: {
+        publicationType: string
+        title: string
+        issue?: string
+        canvas?: { width: number; height: number; unit: 'px' | 'mm'; dpi?: number }
+      }
+    ) => {
       const project = createEmptyProject(input)
       const result = await dialog.showSaveDialog({
         title: '保存新项目',
@@ -39,6 +52,57 @@ export function registerIpcHandlers(): void {
       return { filePath: result.filePath, project }
     }
   )
+
+  ipcMain.handle(IPC.projectImportBackground, async (_event, filePath: string | null) => {
+    if (!filePath) throw new Error('请先保存项目，再导入底图')
+    const picked = await dialog.showOpenDialog({
+      title: '选择报纸底图',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    })
+    if (picked.canceled || !picked.filePaths[0]) return null
+
+    const source = picked.filePaths[0]
+    const ext = extname(source).toLowerCase() || '.png'
+    const dir = dirname(filePath)
+    const assetsDir = join(dir, `${basename(filePath, extname(filePath))}.assets`)
+    await mkdir(assetsDir, { recursive: true })
+
+    const target = join(assetsDir, `background-${Date.now()}${ext}`)
+    await copyFile(source, target)
+
+    const size = nativeImage.createFromPath(target).getSize()
+    if (size.width === 0 || size.height === 0) throw new Error('无法读取底图尺寸，请换一张图片')
+
+    return {
+      uri: pathToFileURL(target).href,
+      width: size.width,
+      height: size.height,
+      name: basename(source)
+    }
+  })
+
+  ipcMain.handle(IPC.projectInsertImages, async (_event, filePath: string | null) =>
+    pickAndImportImages(filePath)
+  )
+
+  ipcMain.handle(
+    IPC.projectImportImagePaths,
+    async (_event, filePath: string | null, sources: string[]) => {
+      if (!filePath) throw new Error('请先保存项目，再插入图片')
+      const imported = []
+      for (const source of sources) {
+        imported.push(await importImageFromPath(source, filePath))
+      }
+      return imported
+    }
+  )
+
+  ipcMain.handle(IPC.projectPasteImage, async (_event, filePath: string | null) =>
+    saveClipboardImage(filePath)
+  )
+
+  ipcMain.handle(IPC.fontsList, async () => scanSystemFonts())
 
   ipcMain.handle(IPC.projectOpen, async () => {
     const result = await dialog.showOpenDialog({
@@ -114,36 +178,57 @@ export function registerIpcHandlers(): void {
 
   // ---------------------------------------------------------------- 渲染与检查
 
-  ipcMain.handle(IPC.projectPreviewHtml, async (_event, project: PublicationProject) => {
-    const document = buildRenderedDocument(project)
-    return { html: document.html, width: document.width, height: document.height }
-  })
+  ipcMain.handle(
+    IPC.projectPreviewHtml,
+    async (_event, project: PublicationProject, pageId?: string) => {
+      const document = buildRenderedDocument(await inlineLocalImages(project), pageId)
+      return { html: document.html, width: document.width, height: document.height }
+    }
+  )
 
   const exportProject = async (
     project: PublicationProject,
     format: 'png' | 'pdf'
-  ): Promise<{ filePath: string } | null> => {
+  ): Promise<{ filePath: string; filePaths: string[] } | null> => {
+    const inlined = await inlineLocalImages(project)
+    const base = project.issue ?? project.title ?? 'render'
+
+    if (format === 'png') {
+      // PNG 每页一个文件：让用户选目录
+      const picked = await dialog.showOpenDialog({
+        title: '导出 PNG（每页一个文件）',
+        defaultPath: base,
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (picked.canceled || !picked.filePaths[0]) return null
+      const rendered = await renderAllPagesPng(inlined, picked.filePaths[0], base)
+      const filePaths = rendered.map((page) => page.filePath)
+      return { filePath: filePaths[0] ?? '', filePaths }
+    }
+
     const result = await dialog.showSaveDialog({
-      title: format === 'png' ? '导出 PNG' : '导出 PDF',
-      defaultPath: `${project.issue ?? project.title}.${format}`,
-      filters: [{ name: format.toUpperCase(), extensions: [format] }]
+      title: '导出 PDF',
+      defaultPath: `${base}.pdf`,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }]
     })
     if (result.canceled || !result.filePath) return null
     const rendered = await renderProject({
-      project,
+      project: inlined,
       format,
       outDir: dirname(result.filePath),
       fileName: basename(result.filePath)
     })
-    return { filePath: rendered.filePath }
+    return { filePath: rendered.filePath, filePaths: [rendered.filePath] }
   }
 
-  ipcMain.handle(IPC.projectExportPng, async (_event, project: PublicationProject) =>
-    exportProject(project, 'png')
-  )
-  ipcMain.handle(IPC.projectExportPdf, async (_event, project: PublicationProject) =>
-    exportProject(project, 'pdf')
-  )
+  ipcMain.handle(IPC.projectExportPng, async (_event, project: PublicationProject) => {
+    const result = await exportProject(project, 'png')
+    return result ? { filePaths: result.filePaths } : null
+  })
+  ipcMain.handle(IPC.projectExportPdf, async (_event, project: PublicationProject) => {
+    const result = await exportProject(project, 'pdf')
+    return result ? { filePath: result.filePath } : null
+  })
 
   ipcMain.handle(IPC.checksRunProgrammatic, async (_event, project: PublicationProject) =>
     runProgrammaticChecks(project)
@@ -161,7 +246,7 @@ export function registerIpcHandlers(): void {
 
     const outDir = await mkdtemp(join(tmpdir(), 'pressroom-publish-'))
     const rendered = await renderProject({
-      project,
+      project: await inlineLocalImages(project),
       format: 'png',
       outDir,
       fileName: `${project.metadata.issue ?? 'issue'}.png`

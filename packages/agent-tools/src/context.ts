@@ -61,8 +61,18 @@ export interface RenderedFile {
 
 /** 渲染能力（render-engine 的 buildDocument / render 满足该结构） */
 export interface DocumentRenderer {
-  buildDocument(project: PublicationProject): RenderedDocument
-  render(project: PublicationProject, format: 'png' | 'pdf', outDir: string): Promise<RenderedFile>
+  /** 允许异步：宿主可能需要先把本地图片内联成 data URL；pageId 缺省渲染第一页 */
+  buildDocument(
+    project: PublicationProject,
+    pageId?: string
+  ): RenderedDocument | Promise<RenderedDocument>
+  /** pageId 缺省：png 渲染第一页，pdf 渲染全部页 */
+  render(
+    project: PublicationProject,
+    format: 'png' | 'pdf',
+    outDir: string,
+    pageId?: string
+  ): Promise<RenderedFile>
 }
 
 export type ToolEventKind = 'step' | 'tool' | 'model' | 'error' | 'approval' | 'state'

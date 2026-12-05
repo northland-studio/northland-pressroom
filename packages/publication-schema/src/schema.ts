@@ -154,9 +154,20 @@ export const agentStateSchema = z.object({
   updatedAt: z.string()
 })
 
+export const publicationPageSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  canvas: canvasSchema,
+  background: backgroundAssetSchema.optional(),
+  regions: z.array(regionSchema),
+  elements: z.array(elementSchema)
+})
+
 export const projectSnapshotSchema = z.object({
+  pageId: z.string().min(1),
   elements: z.array(elementSchema),
-  regions: z.array(regionSchema)
+  regions: z.array(regionSchema),
+  pages: z.array(publicationPageSchema).optional()
 })
 
 export const historyEntrySchema = z.object({
@@ -179,12 +190,59 @@ export const checkResultSchema = z.object({
   severity: checkSeveritySchema,
   source: checkSourceSchema,
   message: z.string(),
+  pageId: z.string().min(1).optional(),
   elementIds: z.array(z.string()).optional(),
   regionIds: z.array(z.string()).optional(),
   createdAt: z.string()
 })
 
 export const publicationProjectSchema = z.object({
+  id: z.string().min(1),
+  publicationType: z.string().min(1),
+  title: z.string(),
+  issue: z.string().optional(),
+  pages: z.array(publicationPageSchema).min(1),
+  assets: z.array(assetSchema),
+  metadata: metadataSchema,
+  sourceRefs: z.array(sourceReferenceSchema),
+  agentState: agentStateSchema,
+  history: projectHistorySchema,
+  checks: z.array(checkResultSchema),
+  createdAt: z.string(),
+  updatedAt: z.string()
+})
+
+/** .xpress 文件外层封装（version 2：多页） */
+export const xpressFileSchema = z.object({
+  format: z.literal('northland-pressroom/xpress'),
+  version: z.literal(2),
+  savedAt: z.string(),
+  project: publicationProjectSchema
+})
+
+// ------------------------------------------------------------ version 1 兼容
+
+const legacySnapshotSchema = z.object({
+  elements: z.array(elementSchema),
+  regions: z.array(regionSchema)
+})
+
+const legacyHistoryEntrySchema = z.object({
+  id: z.string().min(1),
+  at: z.string(),
+  source: historySourceSchema,
+  label: z.string(),
+  before: legacySnapshotSchema,
+  after: legacySnapshotSchema
+})
+
+const legacyHistorySchema = z.object({
+  entries: z.array(legacyHistoryEntrySchema),
+  cursor: z.number().int().min(-1)
+})
+
+/** version 1 的单页项目：画布 / 底图 / 区域 / 元素都在顶层 */
+export const legacyPublicationProjectSchema = z.object({
   id: z.string().min(1),
   publicationType: z.string().min(1),
   title: z.string(),
@@ -197,16 +255,18 @@ export const publicationProjectSchema = z.object({
   metadata: metadataSchema,
   sourceRefs: z.array(sourceReferenceSchema),
   agentState: agentStateSchema,
-  history: projectHistorySchema,
+  history: legacyHistorySchema,
   checks: z.array(checkResultSchema),
   createdAt: z.string(),
   updatedAt: z.string()
 })
 
-/** .xpress 文件外层封装 */
-export const xpressFileSchema = z.object({
+/** .xpress 文件外层封装（version 1：单页，解析时迁移） */
+export const legacyXpressFileSchema = z.object({
   format: z.literal('northland-pressroom/xpress'),
   version: z.literal(1),
   savedAt: z.string(),
-  project: publicationProjectSchema
+  project: legacyPublicationProjectSchema
 })
+
+export type LegacyPublicationProject = z.infer<typeof legacyPublicationProjectSchema>

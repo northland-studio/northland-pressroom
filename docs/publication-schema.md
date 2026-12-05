@@ -7,28 +7,40 @@
 
 出版物是结构化数据（`.xpress`），PNG/PDF 只是输出格式。元素坐标单位与 `canvas.unit` 一致（第一版固定 `px`）。
 
+项目是**多页**的：画布、底图、区域与元素都挂在 `pages[]` 的每一页上，项目级只保留资产、元数据、来源引用、Agent 状态、历史与检查结果。
+
 ---
 
 ## 一、PublicationProject
 
-| 字段              | 类型                   | 必填 | 说明                                                                               |
-| ----------------- | ---------------------- | ---- | ---------------------------------------------------------------------------------- |
-| `id`              | `string`               | 是   | `createId('proj')` 生成                                                            |
-| `publicationType` | `string`               | 是   | 出版物类型（如 `xuanjian-weekly`）；第一版不建插件系统                             |
-| `title`           | `string`               | 是   | 标题                                                                               |
-| `issue`           | `string`               | 否   | 期号；`createEmptyProject` 时与 `metadata.issue` 同值，operations 不维护两者一致性 |
-| `canvas`          | `Canvas`               | 是   | 画布尺寸与单位                                                                     |
-| `background`      | `BackgroundAsset`      | 否   | 底图                                                                               |
-| `regions`         | `PublicationRegion[]`  | 是   | 区域                                                                               |
-| `elements`        | `PublicationElement[]` | 是   | 元素                                                                               |
-| `assets`          | `PublicationAsset[]`   | 是   | 资产（图/文件）                                                                    |
-| `metadata`        | `PublicationMetadata`  | 是   | 出版元数据                                                                         |
-| `sourceRefs`      | `SourceReference[]`    | 是   | 来源引用（投稿 / RAG / 资产 / 手工）                                               |
-| `agentState`      | `AgentState`           | 是   | Agent 运行状态                                                                     |
-| `history`         | `ProjectHistory`       | 是   | 变更历史（快照 + 游标）                                                            |
-| `checks`          | `CheckResult[]`        | 是   | 检查结果（程序化 / 视觉）                                                          |
-| `createdAt`       | `string`               | 是   | ISO 时间（`nowIso()`）                                                             |
-| `updatedAt`       | `string`               | 是   | ISO 时间；每次 operations 提交与 undo/redo 都会刷新                                |
+| 字段              | 类型                  | 必填 | 说明                                                                               |
+| ----------------- | --------------------- | ---- | ---------------------------------------------------------------------------------- |
+| `id`              | `string`              | 是   | `createId('proj')` 生成                                                            |
+| `publicationType` | `string`              | 是   | 出版物类型（如 `xuanjian-weekly`）；第一版不建插件系统                             |
+| `title`           | `string`              | 是   | 标题                                                                               |
+| `issue`           | `string`              | 否   | 期号；`createEmptyProject` 时与 `metadata.issue` 同值，operations 不维护两者一致性 |
+| `pages`           | `PublicationPage[]`   | 是   | 页面列表，至少一页                                                                 |
+| `assets`          | `PublicationAsset[]`  | 是   | 资产（图/文件）                                                                    |
+| `metadata`        | `PublicationMetadata` | 是   | 出版元数据                                                                         |
+| `sourceRefs`      | `SourceReference[]`   | 是   | 来源引用（投稿 / RAG / 资产 / 手工）                                               |
+| `agentState`      | `AgentState`          | 是   | Agent 运行状态                                                                     |
+| `history`         | `ProjectHistory`      | 是   | 变更历史（快照 + 游标）                                                            |
+| `checks`          | `CheckResult[]`       | 是   | 检查结果（程序化 / 视觉）                                                          |
+| `createdAt`       | `string`              | 是   | ISO 时间（`nowIso()`）                                                             |
+| `updatedAt`       | `string`              | 是   | ISO 时间；每次 operations 提交与 undo/redo 都会刷新                                |
+
+### 1.0 PublicationPage
+
+| 字段         | 类型                   | 必填 | 说明                     |
+| ------------ | ---------------------- | ---- | ------------------------ |
+| `id`         | `string`               | 是   | 非空；`createId('page')` |
+| `name`       | `string`               | 是   | 页面名称（可为空串）     |
+| `canvas`     | `Canvas`               | 是   | 该页画布尺寸与单位       |
+| `background` | `BackgroundAsset`      | 否   | 该页底图                 |
+| `regions`    | `PublicationRegion[]`  | 是   | 该页区域                 |
+| `elements`   | `PublicationElement[]` | 是   | 该页元素                 |
+
+`getPage(project, pageId?)` 取页面：`pageId` 缺省返回第一页，找不到返回 `undefined`。
 
 ### 1.1 Canvas
 
@@ -162,12 +174,12 @@
 
 ### 1.9 History / Snapshot / CheckResult
 
-| 类型              | 字段                                                                                                                        | 说明                                                 |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `ProjectSnapshot` | `elements: PublicationElement[]`、`regions: PublicationRegion[]`                                                            | 历史只快照这两类数据，不含 assets/metadata/checks 等 |
-| `HistoryEntry`    | `id`、`at`、`source: HistorySource`、`label`、`before: ProjectSnapshot`、`after: ProjectSnapshot`                           | `id` 由 `createId('hist')` 生成                      |
-| `ProjectHistory`  | `entries: HistoryEntry[]`、`cursor: number`                                                                                 | `cursor` 为整数且 `>= -1`；`-1` 表示初始状态         |
-| `CheckResult`     | `id`、`kind: string`、`severity: CheckSeverity`、`source: CheckSource`、`message`、`elementIds?`、`regionIds?`、`createdAt` | `elementIds` / `regionIds` 仅在非空时写入            |
+| 类型              | 字段                                                                                                                                   | 说明                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `ProjectSnapshot` | `pageId: string`、`elements: PublicationElement[]`、`regions: PublicationRegion[]`、`pages?: PublicationPage[]`                        | 元素 / 区域类变更只快照所属页面；页面结构变更额外记录整份 `pages`，供 undo / redo 还原结构 |
+| `HistoryEntry`    | `id`、`at`、`source: HistorySource`、`label`、`before: ProjectSnapshot`、`after: ProjectSnapshot`                                      | `id` 由 `createId('hist')` 生成                                                            |
+| `ProjectHistory`  | `entries: HistoryEntry[]`、`cursor: number`                                                                                            | `cursor` 为整数且 `>= -1`；`-1` 表示初始状态                                               |
+| `CheckResult`     | `id`、`kind: string`、`severity: CheckSeverity`、`source: CheckSource`、`message`、`pageId?`、`elementIds?`、`regionIds?`、`createdAt` | `pageId` 标记结果所属页面；`elementIds` / `regionIds` 仅在非空时写入                       |
 
 枚举：
 
@@ -229,18 +241,21 @@
 ```json
 {
   "format": "northland-pressroom/xpress",
-  "version": 1,
+  "version": 2,
   "savedAt": "2026-12-05T00:00:00.000Z",
   "project": { "id": "proj_...", "...": "PublicationProject" }
 }
 ```
 
-| 函数                                            | 签名                                   | 说明                                                                                                                                                                                                                  |
-| ----------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createEmptyProject(input: CreateProjectInput)` | → `PublicationProject`                 | `input` = `{ publicationType, title, issue?, canvas? }`；`canvas` 缺省用 `DEFAULT_CANVAS`；`metadata.status = 'draft'`、`metadata.version = 1`、`agentState.status = 'idle'`、`history = { entries: [], cursor: -1 }` |
-| `validateProject(project: unknown)`             | → `Result<PublicationProject, string>` | `publicationProjectSchema.safeParse`；失败时错误为 `path: message`，多条以 `; ` 连接                                                                                                                                  |
-| `serializeProject(project)`                     | → `string`                             | `JSON.stringify(封装, null, 2)`，`savedAt` 取 `nowIso()`；原子写入由调用方负责（见 [api.md](./api.md)）                                                                                                               |
-| `parseProject(text: string)`                    | → `Result<PublicationProject, string>` | 先 `JSON.parse`（失败报 `不是合法 JSON：…`），再 `xpressFileSchema.safeParse`，成功返回 `parsed.data.project`                                                                                                         |
+| 函数                                            | 签名                                   | 说明                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createEmptyProject(input: CreateProjectInput)` | → `PublicationProject`                 | `input` = `{ publicationType, title, issue?, canvas?, pageCount? }`；`canvas` 缺省用 `DEFAULT_CANVAS`，`pageCount` 缺省 1；页面 id 为 `page_1`…`page_n`、名称为 `第 N 页`；`metadata.status = 'draft'`、`metadata.version = 1`、`agentState.status = 'idle'`、`history = { entries: [], cursor: -1 }` |
+| `createEmptyPage(canvas, name, id?)`            | → `PublicationPage`                    | 空白页；`id` 缺省 `createId('page')`                                                                                                                                                                                                                                                                  |
+| `getPage(project, pageId?)`                     | → `PublicationPage \| undefined`       | `pageId` 缺省第一页                                                                                                                                                                                                                                                                                   |
+| `validateProject(project: unknown)`             | → `Result<PublicationProject, string>` | `publicationProjectSchema.safeParse`（`pages` 至少一页）；失败时错误为 `path: message`，多条以 `; ` 连接                                                                                                                                                                                              |
+| `serializeProject(project)`                     | → `string`                             | `JSON.stringify(封装, null, 2)`，`version: 2`、`savedAt` 取 `nowIso()`；原子写入由调用方负责（见 [api.md](./api.md)）                                                                                                                                                                                 |
+| `parseProject(text: string)`                    | → `Result<PublicationProject, string>` | 先 `JSON.parse`（失败报 `不是合法 JSON：…`）；`version: 2` 走 `xpressFileSchema`；`version: 1` 走 `legacyXpressFileSchema` 并迁移                                                                                                                                                                     |
+| `migrateLegacyProject(legacy)`                  | → `PublicationProject`                 | version 1 → version 2：顶层 `canvas` / `background` / `regions` / `elements` 包进唯一一页（`id: 'page_1'`、`name: '第 1 页'`），历史快照补上 `pageId`                                                                                                                                                 |
 
 `Result` 来自 `@pressroom/shared`：`{ ok: true; value: T } | { ok: false; error: E }`。
 
@@ -266,36 +281,47 @@ interface OperationResult {
 
 ### 5.2 函数一览
 
-| 函数              | 签名                                                                           | 说明                                                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `addRegion`       | `(project, region: PublicationRegion, source)` → `OperationResult`             | Agent 只能新建未锁定的 `agent_workspace` 区域；label：`新建区域「name」`                                                                                                                                                    |
-| `updateRegion`    | `(project, regionId, patch: Partial<Omit<PublicationRegion, 'id'>>, source)`   | 区域不存在返回 `区域 X 不存在`；label：`修改区域「name」`                                                                                                                                                                   |
-| `deleteRegion`    | `(project, regionId, source)`                                                  | 区域内仍有元素时一律拒绝（对 `manual` 也生效）：`区域内仍有元素，请先移除或迁移元素`；label：`删除区域「name」`                                                                                                             |
-| `addElement`      | `(project, element: PublicationElement, source)`                               | label：`新建 {type} 元素`                                                                                                                                                                                                   |
-| `updateElement`   | `(project, elementId, patch: Partial<Omit<PublicationElement, 'id'>>, source)` | 元素不存在返回 `元素 X 不存在`；label：`修改 {type} 元素`                                                                                                                                                                   |
-| `moveElement`     | `(project, elementId, x, y, source)`                                           | 若为 `Group`，其 `children` 按同一位移 `(dx, dy)` 一起移动；label：`移动 {type} 元素`                                                                                                                                       |
-| `resizeElement`   | `(project, elementId, width, height, source)`                                  | `width <= 0` 或 `height <= 0` 返回 `宽高必须大于 0`；其余转交 `updateElement`                                                                                                                                               |
-| `rotateElement`   | `(project, elementId, rotation, source)`                                       | 转交 `updateElement`                                                                                                                                                                                                        |
-| `deleteElement`   | `(project, elementId, source)`                                                 | 连同 `children` 一起删除，并从其他元素的 `children` 中剔除被删 id；label：`删除 {type} 元素`                                                                                                                                |
-| `groupElements`   | `(project, elementIds: string[], source)`                                      | 少于 2 个返回 `至少需要两个元素才能编组`；新 `Group` 取成员包围盒、`zIndex = max + 1`、`regionId = members[0].regionId`、`sourceRef = null`、`locked = false`；Agent 要求**每个成员**都通过边界检查；label：`编组 N 个元素` |
-| `ungroupElements` | `(project, groupId, source)`                                                   | 目标不存在或不是 `Group` 返回 `编组 X 不存在`；只删除 Group 元素、保留子元素；Agent 只检查 Group 元素自身；label：`解除编组`                                                                                                |
-| `canUndo`         | `(project)` → `boolean`                                                        | `history.cursor >= 0`                                                                                                                                                                                                       |
-| `canRedo`         | `(project)` → `boolean`                                                        | `history.cursor < history.entries.length - 1`                                                                                                                                                                               |
-| `undo`            | `(project)` → `OperationResult`                                                | 无可撤销时返回 `没有可撤销的操作`                                                                                                                                                                                           |
-| `redo`            | `(project)` → `OperationResult`                                                | 无可重做时返回 `没有可重做的操作`                                                                                                                                                                                           |
+元素 / 区域类操作都带**可选的末尾 `pageId`**，缺省作用于第一页；页面不存在时返回 `页面 X 不存在`（缺省且项目没有页面时返回 `项目没有页面`）。
+
+| 函数              | 签名                                                                        | 说明                                                                                                                                                                                                                        |
+| ----------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `addRegion`       | `(project, region: PublicationRegion, source, pageId?)` → `OperationResult` | Agent 只能新建未锁定的 `agent_workspace` 区域；label：`新建区域「name」`                                                                                                                                                    |
+| `updateRegion`    | `(project, regionId, patch, source, pageId?)`                               | 区域不存在返回 `区域 X 不存在`；label：`修改区域「name」`                                                                                                                                                                   |
+| `deleteRegion`    | `(project, regionId, source, pageId?)`                                      | 区域内仍有元素时一律拒绝（对 `manual` 也生效）：`区域内仍有元素，请先移除或迁移元素`；label：`删除区域「name」`                                                                                                             |
+| `addElement`      | `(project, element: PublicationElement, source, pageId?)`                   | label：`新建 {type} 元素`                                                                                                                                                                                                   |
+| `updateElement`   | `(project, elementId, patch, source, pageId?)`                              | 元素不存在返回 `元素 X 不存在`；label：`修改 {type} 元素`                                                                                                                                                                   |
+| `moveElement`     | `(project, elementId, x, y, source, pageId?)`                               | 若为 `Group`，其 `children` 按同一位移 `(dx, dy)` 一起移动；label：`移动 {type} 元素`                                                                                                                                       |
+| `resizeElement`   | `(project, elementId, width, height, source, pageId?)`                      | `width <= 0` 或 `height <= 0` 返回 `宽高必须大于 0`；其余转交 `updateElement`                                                                                                                                               |
+| `rotateElement`   | `(project, elementId, rotation, source, pageId?)`                           | 转交 `updateElement`                                                                                                                                                                                                        |
+| `deleteElement`   | `(project, elementId, source, pageId?)`                                     | 连同 `children` 一起删除，并从其他元素的 `children` 中剔除被删 id；label：`删除 {type} 元素`                                                                                                                                |
+| `groupElements`   | `(project, elementIds: string[], source, pageId?)`                          | 少于 2 个返回 `至少需要两个元素才能编组`；新 `Group` 取成员包围盒、`zIndex = max + 1`、`regionId = members[0].regionId`、`sourceRef = null`、`locked = false`；Agent 要求**每个成员**都通过边界检查；label：`编组 N 个元素` |
+| `ungroupElements` | `(project, groupId, source, pageId?)`                                       | 目标不存在或不是 `Group` 返回 `编组 X 不存在`；只删除 Group 元素、保留子元素；Agent 只检查 Group 元素自身；label：`解除编组`                                                                                                |
+| `addPage`         | `(project, page?: PageDraft, source?)`                                      | `PageDraft = { id?, name?, canvas?, background?, regions?, elements? }`；缺省沿用最后一页画布、名称 `第 N 页`、id `createId('page')`；id 重复返回 `页面 X 已存在`；label：`新建页面「name」`                                |
+| `duplicatePage`   | `(project, pageId, source?)`                                                | 复制页插到原页之后；区域与元素全部换新 id，并同步 `regionId` / `children` 引用；label：`复制页面「name」`                                                                                                                   |
+| `deletePage`      | `(project, pageId, source?)`                                                | 只剩一页时拒绝：`至少保留一页，不能删除最后一页`；label：`删除页面「name」`                                                                                                                                                 |
+| `renamePage`      | `(project, pageId, name, source?)`                                          | 空名称返回 `页面名称不能为空`，未变化返回 `页面名称没有变化`；label：`重命名页面「A」为「B」`                                                                                                                               |
+| `movePage`        | `(project, pageId, index, source?)`                                         | `index` 夹到 `[0, pages.length - 1]`；位置不变返回 `页面已在目标位置`；label：`移动页面「name」`                                                                                                                            |
+| `canUndo`         | `(project)` → `boolean`                                                     | `history.cursor >= 0`                                                                                                                                                                                                       |
+| `canRedo`         | `(project)` → `boolean`                                                     | `history.cursor < history.entries.length - 1`                                                                                                                                                                               |
+| `undo`            | `(project)` → `OperationResult`                                             | 无可撤销时返回 `没有可撤销的操作`                                                                                                                                                                                           |
+| `redo`            | `(project)` → `OperationResult`                                             | 无可重做时返回 `没有可重做的操作`                                                                                                                                                                                           |
 
 ### 5.3 source 与 history
 
 - `source: HistorySource` = `manual` / `agent` / `agent_batch`。`agent` 与 `agent_batch` 视为 Agent 来源（`isAgent()`），受写入边界约束；`manual` 不受约束。
-- 每次成功修改写入一条 `HistoryEntry`：`{ id: createId('hist'), at: nowIso(), source, label, before, after }`，`before` / `after` 是 `elements` + `regions` 的深拷贝快照。
+- 每次成功修改写入一条 `HistoryEntry`：`{ id: createId('hist'), at: nowIso(), source, label, before, after }`。元素 / 区域类变更的 `before` / `after` 是**该页** `elements` + `regions` 的深拷贝并带 `pageId`；页面结构变更的快照额外带 `pages`（整份页面列表）。
 - 提交时先截断 redo 分支：`entries = entries.slice(0, cursor + 1)`，再 push 新条目，`cursor = entries.length - 1`，并刷新 `project.updatedAt`。
 - `history.cursor` 指向**最后一次已应用的条目**；`-1` 表示初始状态。
-- `undo`：恢复 `entries[cursor].before`，`cursor - 1`；`redo`：恢复 `entries[cursor + 1].after`，`cursor + 1`。两者都刷新 `updatedAt`，**不新增** history 条目，也没有 `source` 参数，因此不经过 Agent 边界检查——Undo Agent Changes 由 UI 层决定何时调用。
-- 历史只覆盖 `elements` 与 `regions`；`assets` / `metadata` / `sourceRefs` / `checks` / `agentState` 的变更不进入 history。
+- `undo`：恢复 `entries[cursor].before`，`cursor - 1`；`redo`：恢复 `entries[cursor + 1].after`，`cursor + 1`。快照带 `pages` 时还原整份页面结构，否则只还原 `pageId` 那一页的 `elements` / `regions`。两者都刷新 `updatedAt`，**不新增** history 条目，也没有 `source` 参数，因此不经过 Agent 边界检查——Undo Agent Changes 由 UI 层决定何时调用。
+- 历史覆盖每页的 `elements` / `regions` 与页面结构；`assets` / `metadata` / `sourceRefs` / `checks` / `agentState` 的变更不进入 history。
 
-### 5.4 阻止 Agent 写入的精确规则
+### 5.4 页面结构属于人工权限
 
-`agentBlockReason(project, element, region)` 返回拒绝原因，`null` 表示允许。判定顺序：
+`addPage` / `duplicatePage` / `deletePage` / `renamePage` / `movePage` 的 `source` 缺省为 `manual`；Agent 来源（`agent` / `agent_batch`）一律拒绝，理由固定为 `页面结构属于人工权限，Agent 不得新增、复制、删除、移动或重命名页面`，且不写 history。
+
+### 5.5 阻止 Agent 写入的精确规则
+
+`agentBlockReason(page, element, region)` 返回拒绝原因，`null` 表示允许。判定顺序：
 
 区域维度（`addRegion` / `updateRegion` / `deleteRegion`，以及元素归属区域的递归判定）：
 
@@ -316,7 +342,7 @@ interface OperationResult {
 | 3    | `regionId` 指向的区域不存在  | `元素 {id} 归属的区域不存在`                              |
 | 4    | 归属区域命中上表任一条       | 对应区域拒绝原因                                          |
 
-边界检查读取的是**变更前**的元素与区域状态：`updateElement` 的 `patch` 若包含 `regionId` 或 `locked`，不会针对新值重新评估。几何越界、区域外溢不在此判定，由 [layout-engine.md](./layout-engine.md) 的程序化检查负责。
+边界检查读取的是**变更前**的元素与区域状态（只看目标页）：`updateElement` 的 `patch` 若包含 `regionId` 或 `locked`，不会针对新值重新评估。几何越界、区域外溢不在此判定，由 [layout-engine.md](./layout-engine.md) 的程序化检查负责。
 
 ---
 
@@ -326,5 +352,5 @@ interface OperationResult {
 2. `src/schema.ts`：`elementTypeSchema`（`z.enum`）同步增加同一成员，否则 `validateProject` / `parseProject` 会拒绝该元素。
 3. 字段只能复用 `content` / `style` / `children`；未在 schema 声明的字段会在校验时被丢弃，需要新字段就同时改 `types.ts` 与 `elementSchema`。
 4. `packages/layout-engine/src/checks.ts`：确认新类型是否应进入 `TEXT_ELEMENT_TYPES`（`text_overflow`）、`missing_asset` / `broken_image`（当前仅 `Image`）、`invalid_page_number`（当前仅 `PageNumber`）、`element_collision` 的排除名单（当前为 `Divider` 与 Group 父子对）。
-5. 若 Agent 需要创建该类型，在 `packages/agent-tools` 增加结构化工具，工具内部只能调用本包 `operations`，不得直接改 `project.elements`。
+5. 若 Agent 需要创建该类型，在 `packages/agent-tools` 增加结构化工具，工具内部只能调用本包 `operations`（并把 `page_id` 透传成 `pageId`），不得直接改 `project.pages[].elements`。
 6. 更新本文档第三节表格与 [layout-engine.md](./layout-engine.md) 的检查表，并补单元测试（`operations.test.ts` / `checks.test.ts`）。

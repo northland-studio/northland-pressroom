@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   addElement,
+  addPage,
   addRegion,
   createEmptyProject,
   type PublicationElement,
+  type PublicationPage,
   type PublicationProject,
   type PublicationRegion,
   type PublicationStatus,
@@ -449,6 +451,43 @@ describe('layout-engine programmatic checks', () => {
   it('问题工程触发全部 12 类检查', () => {
     const kinds = runProgrammaticChecks(brokenProject()).map((check) => check.kind)
     expect([...new Set(kinds)]).toEqual(ALL_KINDS)
+  })
+
+  it('每一页各跑一遍检查，结果带 pageId', () => {
+    const first = build(
+      [region()],
+      [element({ id: 'el_oob', regionId: null, x: 2400, y: 10, width: 200, height: 40 })]
+    )
+    const withSecond = addPage(first).project
+    const secondId = withSecond.pages[1]!.id
+    const project = addElement(
+      withSecond,
+      element({ id: 'el_page', type: 'PageNumber', regionId: null, content: 'abc' }),
+      'manual',
+      secondId
+    ).project
+
+    const results = runProgrammaticChecks(project)
+    const byPage = (pageId: string) => results.filter((check) => check.pageId === pageId)
+    expect(byPage('page_1').map((check) => check.kind)).toEqual(['bounds', 'empty_required_region'])
+    expect(byPage(secondId).map((check) => check.kind)).toEqual(['invalid_page_number'])
+    expect(results.every((check) => typeof check.pageId === 'string')).toBe(true)
+  })
+
+  it('单个检查函数既接受项目也接受页面', () => {
+    const project = build(
+      [region()],
+      [element({ id: 'el_oob', regionId: null, x: 2400, y: 10, width: 200, height: 40 })]
+    )
+    const page: PublicationPage = project.pages[0]!
+    expect(checkBounds(page)).toHaveLength(1)
+    expect(checkBounds(page)[0]?.pageId).toBe(page.id)
+    expect(checkBounds(project).map((check) => check.message)).toEqual(
+      checkBounds(page).map((check) => check.message)
+    )
+    // 项目级数据缺失时跳过：只给页面无法判断来源引用与元数据
+    expect(checkInvalidSourceReference(page)).toEqual([])
+    expect(checkMissingMetadata(page)).toEqual([])
   })
 
   it('输出稳定排序、id 唯一且不修改输入工程', () => {

@@ -20,6 +20,9 @@ importers:
       globals:
         specifier: ^15.14.0
         version: 15.15.0
+      playwright:
+        specifier: ^1.49.0
+        version: 1.65.2
       prettier:
         specifier: ^3.4.2
         version: 3.10.2
@@ -41,6 +44,9 @@ importers:
       '@pressroom/agent-tools':
         specifier: workspace:*
         version: link:../../packages/agent-tools
+      '@pressroom/field-templates':
+        specifier: workspace:*
+        version: link:../../packages/field-templates
       '@pressroom/layout-engine':
         specifier: workspace:*
         version: link:../../packages/layout-engine
@@ -59,6 +65,9 @@ importers:
       '@pressroom/site-xuanjian':
         specifier: workspace:*
         version: link:../../packages/site-xuanjian
+      lucide-react:
+        specifier: ^0.468.0
+        version: 0.468.0(react@18.3.1)
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -130,6 +139,12 @@ importers:
         specifier: ^3.24.1
         version: 3.25.76
 
+  packages/field-templates:
+    dependencies:
+      lunar-javascript:
+        specifier: ^1.6.13
+        version: 1.7.8
+
   packages/layout-engine:
     dependencies:
       '@pressroom/publication-schema':
@@ -159,6 +174,9 @@ importers:
 
   packages/render-engine:
     dependencies:
+      '@pressroom/field-templates':
+        specifier: workspace:*
+        version: link:../field-templates
       '@pressroom/publication-schema':
         specifier: workspace:*
         version: link:../publication-schema
@@ -1818,6 +1836,14 @@ packages:
   lru-cache@7.18.3:
     resolution: {integrity: sha512-jumlc0BIUrS3qJGgIkWZsyfAM7NCWiBcCDhnd+3NNM5KbBmLTgHVfWBcg6W+rLUsIpzpERPsvwUP7CckAQSOoA==}
     engines: {node: '>=12'}
+
+  lucide-react@0.468.0:
+    resolution: {integrity: sha512-6koYRhnM2N0GGZIdXzSeiNwguv1gt/FAjZOiPl76roBi3xKEXa4WmfpxgQwTTL4KipXjefrnf3oV4IsYhi4JFA==}
+    peerDependencies:
+      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0-rc
+
+  lunar-javascript@1.7.8:
+    resolution: {integrity: sha512-T79Lq2t5zjPu7nnkuUn3xFqIMIB5LCVSn6uJXQLvgWEqUGdE4KQXqQOVBaoYsVHY/8MIwFd7ol9dJ5bP2ItXUQ==}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -4385,6 +4411,12 @@ snapshots:
       yallist: 4.0.0
 
   lru-cache@7.18.3: {}
+
+  lucide-react@0.468.0(react@18.3.1):
+    dependencies:
+      react: 18.3.1
+
+  lunar-javascript@1.7.8: {}
 
   magic-string@0.30.21:
     dependencies:

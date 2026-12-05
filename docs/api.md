@@ -20,11 +20,18 @@
 | `projectOpen`        | `project:open`         | →    | —                                                            | `ProjectFile \| null`（取消对话框返回 `null`）         | 已实现 |
 | `projectOpenPath`    | `project:open-path`    | →    | `filePath: string`                                           | `ProjectFile`                                          | 已实现 |
 | `projectSave`        | `project:save`         | →    | `project: PublicationProject, filePath?: string`             | `ProjectFile`（未给路径且取消对话框时实际返回 `null`） | 已实现 |
-| `projectExportPng`   | `project:export-png`   | →    | `project: PublicationProject`                                | `{ filePath: string } \| null`                         | 已实现 |
+| `projectExportPng`   | `project:export-png`   | →    | `project: PublicationProject`                                | `{ filePaths: string[] } \| null`                      | 已实现 |
 | `projectExportPdf`   | `project:export-pdf`   | →    | `project: PublicationProject`                                | `{ filePath: string } \| null`                         | 已实现 |
-| `projectPreviewHtml` | `project:preview-html` | →    | `project: PublicationProject`                                | `{ html: string; width: number; height: number }`      | 已实现 |
+| `projectPreviewHtml` | `project:preview-html` | →    | `project: PublicationProject, pageId?: string`               | `{ html: string; width: number; height: number }`      | 已实现 |
 
-`ProjectFile = { filePath: string; project: PublicationProject }`。导出与预览走 `@pressroom/render-engine`：`projectPreviewHtml` 用 `buildRenderedDocument(project)`（不落盘），导出用 `renderProject({ project, format, outDir, fileName })`（Playwright chromium 真实渲染 PNG/PDF）。
+`ProjectFile = { filePath: string; project: PublicationProject }`。导出与预览走 `@pressroom/render-engine`：
+
+- `projectPreviewHtml` 用 `buildRenderedDocument(project, pageId)`（不落盘，`pageId` 缺省第一页）。
+- `projectExportPng` 先弹**目录**选择框，再用 `renderAllPagesPng(project, dir, baseName)` 每页写一个文件（`<issue>-p1.png`、`<issue>-p2.png`…），返回全部路径。
+- `projectExportPdf` 弹保存对话框，用 `renderProject({ project, format: 'pdf', outDir, fileName })` 把**所有页**渲染成一份多页 PDF。
+- 导出前统一经过 `inlineLocalImages(project)`（逐页内联底图与图片框）。
+
+`project:open` / `project:open-path` 会把 version 1 的单页 `.xpress` 自动迁移成单页项目（见 [publication-schema.md](./publication-schema.md) 第四节）。
 
 #### settings
 
@@ -57,7 +64,7 @@
 | ----------------------- | ------------------------- | ---- | ----------------------------- | --------------- | ------ |
 | `checksRunProgrammatic` | `checks:run-programmatic` | →    | `project: PublicationProject` | `CheckResult[]` | 已实现 |
 
-直接调用 `runProgrammaticChecks(project)`，详见 [layout-engine.md](./layout-engine.md)。无网络 I/O。
+直接调用 `runProgrammaticChecks(project)`，对项目里的每一页各跑一遍 12 类检查，结果带 `pageId`，详见 [layout-engine.md](./layout-engine.md)。无网络 I/O。
 
 #### publish
 
@@ -66,7 +73,7 @@
 | `publishIssue`     | `publish:issue`     | →    | `project: PublicationProject` | `{ postId: number; imageUrl: string; blockingChecks: CheckResult[] }` | 已实现 |
 | `publishUnpublish` | `publish:unpublish` | →    | `postId: number`              | `void`                                                                | 已实现 |
 
-`publish:issue` 流程：先跑程序化检查，若存在 `severity === 'error'` 的结果，或 `metadata.title` / `metadata.issue` 缺失，直接返回 `{ postId: 0, imageUrl: '', blockingChecks }` 且**不发布**；否则把整版渲染为 PNG 到临时目录 → 上传站点 CDN → `site.publish({ title, content, tags: '周报', images: [imageUrl] })`。标题拼为 `${metadata.title} ${metadata.issue}（${metadata.date ?? 今天}）`，正文为固定摘要（首行「本期由 Northland Pressroom 生成。」，随后按存在情况追加期号 / 编辑 / 发布）。需要已登录 xuanjian.top；返回值不写回 `project.metadata.publishedPostId`，由调用方自行记录。
+`publish:issue` 流程：先跑程序化检查（覆盖全部页），若存在 `severity === 'error'` 的结果，或 `metadata.title` / `metadata.issue` 缺失，直接返回 `{ postId: 0, imageUrl: '', blockingChecks }` 且**不发布**；否则把整版渲染为 PNG 到临时目录 → 上传站点 CDN → `site.publish({ title, content, tags: '周报', images: [imageUrl] })`。标题拼为 `${metadata.title} ${metadata.issue}（${metadata.date ?? 今天}）`，正文为固定摘要（首行「本期由 Northland Pressroom 生成。」，随后按存在情况追加期号 / 编辑 / 发布）。需要已登录 xuanjian.top；返回值不写回 `project.metadata.publishedPostId`，由调用方自行记录。
 
 #### site
 

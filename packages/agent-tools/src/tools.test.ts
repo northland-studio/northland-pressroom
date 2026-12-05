@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentBudget } from '@pressroom/agent-core'
 import type { ModelProvider } from '@pressroom/model-provider'
-import { createEmptyProject } from '@pressroom/publication-schema'
+import { addPage, createEmptyProject } from '@pressroom/publication-schema'
 import type {
   OperationResult,
   PublicationElement,
@@ -77,7 +77,7 @@ beforeAll(async () => {
 
 function createProject(): PublicationProject {
   const project = createEmptyProject({ publicationType: 'newspaper', title: '测试刊' })
-  project.regions.push(
+  project.pages[0]?.regions.push(
     {
       id: 'r_agent',
       type: 'agent_workspace',
@@ -102,6 +102,13 @@ function createProject(): PublicationProject {
   return project
 }
 
+/** 取第一页（或指定页）的元素 / 区域 */
+function pageOf(project: PublicationProject, pageId?: string) {
+  const page = pageId === undefined ? project.pages[0] : project.pages.find((p) => p.id === pageId)
+  if (!page) throw new Error(`缺少页面 ${pageId ?? 'page_1'}`)
+  return page
+}
+
 function createHarness() {
   let current = createProject()
   let approved = true
@@ -123,18 +130,18 @@ function createHarness() {
     },
     checks: { run: () => [] },
     render: {
-      buildDocument: (project) => ({
+      buildDocument: (project, pageId) => ({
         html: '<html></html>',
-        width: project.canvas.width,
-        height: project.canvas.height
+        width: pageOf(project, pageId).canvas.width,
+        height: pageOf(project, pageId).canvas.height
       }),
-      render: async (project, format, dir) => {
+      render: async (project, format, dir, pageId) => {
         const filePath = join(dir, `page.${format}`)
         await writeFile(filePath, Buffer.from('fake-image-bytes'))
         return {
           filePath,
-          width: project.canvas.width,
-          height: project.canvas.height,
+          width: pageOf(project, pageId).canvas.width,
+          height: pageOf(project, pageId).canvas.height,
           bytes: 16
         }
       }
@@ -185,8 +192,8 @@ function toolOf(name: AgentToolName): AgentToolDefinition {
   return tool
 }
 
-function firstElement(project: PublicationProject): PublicationElement {
-  const element = project.elements[0]
+function firstElement(project: PublicationProject, pageId?: string): PublicationElement {
+  const element = pageOf(project, pageId).elements[0]
   if (!element) throw new Error('项目里没有元素')
   return element
 }
@@ -204,7 +211,7 @@ describe('agent tools', () => {
     )
     expect(result).toMatchObject({ ok: false })
     expect((result as { reason: string }).reason).toContain('人工锁定')
-    expect(harness.getProject().elements).toHaveLength(0)
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
   })
 
   it('create_text 在 agent_workspace 内成功并写入 history', async () => {
@@ -215,7 +222,7 @@ describe('agent tools', () => {
     )
     expect(result).toMatchObject({ ok: true })
     const project = harness.getProject()
-    expect(project.elements).toHaveLength(1)
+    expect(pageOf(project).elements).toHaveLength(1)
     expect(firstElement(project).content).toBe('头版标题')
     expect(project.history.entries).toHaveLength(1)
     expect(project.history.entries[0]?.source).toBe('agent')
@@ -230,13 +237,13 @@ describe('agent tools', () => {
     const denied = await toolOf('delete_element').execute({ elementId }, harness.ctx)
     expect(denied).toEqual({ ok: false, reason: 'approval_denied' })
     expect(harness.approvals).toHaveLength(1)
-    expect(harness.getProject().elements).toHaveLength(1)
+    expect(pageOf(harness.getProject()).elements).toHaveLength(1)
 
     harness.setApproval(true)
     const approved = await toolOf('delete_element').execute({ elementId }, harness.ctx)
     expect(approved).toMatchObject({ ok: true })
     expect(harness.approvals).toHaveLength(2)
-    expect(harness.getProject().elements).toHaveLength(0)
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
   })
 
   it('search_submissions：站点未连接返回 ok:false，连接后登记 unverified 引用', async () => {
@@ -305,8 +312,10 @@ describe('agent tools', () => {
       requiresRegionResize: true
     })
     expect(harness.approvals).toHaveLength(1)
-    expect(harness.getProject().elements).toHaveLength(0)
-    expect(harness.getProject().regions.find((region) => region.id === 'r_agent')?.height).toBe(600)
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
+    expect(
+      pageOf(harness.getProject()).regions.find((region) => region.id === 'r_agent')?.height
+    ).toBe(600)
   })
 
   it('apply_layout_plan 在区域内时批量创建元素', async () => {
@@ -338,8 +347,49 @@ describe('agent tools', () => {
     )
     expect(result).toMatchObject({ ok: true })
     const project = harness.getProject()
-    expect(project.elements).toHaveLength(2)
+    expect(pageOf(project).elements).toHaveLength(2)
     expect(project.history.entries.every((entry) => entry.source === 'agent_batch')).toBe(true)
+  })
+
+  it('page_id 指定页面，缺省第一页，页面不存在时拒绝', async () => {
+    const harness = createHarness()
+    const withSecond = addPage(harness.getProject()).project
+    const secondId = withSecond.pages[1]!.id
+    harness.replaceProject(withSecond)
+
+    // 第二页没有任何区域
+    const onSecond = await toolOf('create_text').execute(
+      { page_id: secondId, regionId: 'r_agent', text: '第二页标题' },
+      harness.ctx
+    )
+    expect(onSecond).toMatchObject({ ok: false })
+    expect((onSecond as { reason: string }).reason).toContain('不存在')
+
+    const onFirst = await toolOf('create_text').execute(
+      { regionId: 'r_agent', text: '头版标题' },
+      harness.ctx
+    )
+    expect(onFirst).toMatchObject({ ok: true })
+    expect(pageOf(harness.getProject()).elements).toHaveLength(1)
+    expect(pageOf(harness.getProject(), secondId).elements).toHaveLength(0)
+
+    const missing = await toolOf('get_regions').execute({ page_id: 'page_missing' }, harness.ctx)
+    expect(missing).toEqual({ ok: false, reason: '页面 page_missing 不存在' })
+  })
+
+  it('get_project 返回页面摘要', async () => {
+    const harness = createHarness()
+    const project = addPage(harness.getProject()).project
+    harness.replaceProject(project)
+    const view = (await toolOf('get_project').execute({}, harness.ctx)) as {
+      pageCount: number
+      pages: { id: string; name: string; regions: number; elements: number }[]
+      counts: { pages: number; regions: number; elements: number }
+    }
+    expect(view.pageCount).toBe(2)
+    expect(view.pages[0]).toMatchObject({ id: 'page_1', name: '第 1 页', regions: 2, elements: 0 })
+    expect(view.pages[1]?.id).toBe(project.pages[1]?.id)
+    expect(view.counts).toMatchObject({ pages: 2, regions: 2, elements: 0 })
   })
 
   it('run_visual_check 渲染 PNG 并校验视觉模型 JSON', async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PublicationElement, RegionType } from '@pressroom/publication-schema'
-import { useWorkbench } from '../store/workbench'
+import { hasFieldToken, resolveFieldTemplate, type FieldContext } from '@pressroom/field-templates'
+import type { PublicationElement } from '@pressroom/publication-schema'
+import { activePageOf, useWorkbench } from '../store/workbench'
 
 interface Box {
   x: number
@@ -17,91 +18,214 @@ interface DragState {
   origin: Box
 }
 
-const REGION_TYPES: { id: RegionType; label: string }[] = [
-  { id: 'agent_workspace', label: 'Agent 工作区' },
-  { id: 'static', label: '静态底图' },
-  { id: 'program_field', label: '程序字段' },
-  { id: 'human_locked', label: '人工锁定' }
-]
+interface Guides {
+  vertical: number[]
+  horizontal: number[]
+}
 
-function elementText(element: PublicationElement, meta: { issue?: string; date?: string }): string {
+const STAGE_PADDING = 40
+const SNAP_PIXELS = 6
+
+function elementText(
+  element: PublicationElement,
+  meta: { issue?: string; date?: string },
+  context: FieldContext
+): string {
+  const templated = hasFieldToken(element.content)
+  let base: string
   switch (element.type) {
     case 'PageNumber':
-      return element.content || '1'
+      base = element.content || '1'
+      break
     case 'DateField':
-      return element.content || meta.date || ''
+      base = templated ? element.content : element.content || meta.date || ''
+      break
     case 'IssueNumber':
-      return element.content || meta.issue || ''
+      base = templated ? element.content : element.content || meta.issue || ''
+      break
     default:
-      return element.content
+      base = element.content
   }
+  return templated ? resolveFieldTemplate(base, context) : base
 }
 
 export default function CanvasView(): JSX.Element {
   const project = useWorkbench((s) => s.project)
+  const activePageId = useWorkbench((s) => s.activePageId)
   const selection = useWorkbench((s) => s.selection)
   const selectedRegionId = useWorkbench((s) => s.selectedRegionId)
+  const tool = useWorkbench((s) => s.tool)
+  const zoom = useWorkbench((s) => s.zoom)
   const regionDraftType = useWorkbench((s) => s.regionDraftType)
-  const setRegionDraftType = useWorkbench((s) => s.setRegionDraftType)
   const select = useWorkbench((s) => s.select)
+  const setTool = useWorkbench((s) => s.setTool)
+  const setZoom = useWorkbench((s) => s.setZoom)
   const createRegion = useWorkbench((s) => s.createRegion)
+  const createElementAt = useWorkbench((s) => s.createElementAt)
+  const insertImagesFromPaths = useWorkbench((s) => s.insertImagesFromPaths)
+  const pasteImageFromClipboard = useWorkbench((s) => s.pasteImageFromClipboard)
   const moveElementTo = useWorkbench((s) => s.moveElementTo)
   const resizeElementTo = useWorkbench((s) => s.resizeElementTo)
-  const addTextElement = useWorkbench((s) => s.addTextElement)
   const deleteSelected = useWorkbench((s) => s.deleteSelected)
 
   const stageRef = useRef<HTMLDivElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const paperRef = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(0.25)
-  const [mode, setMode] = useState<'select' | 'region'>('select')
   const [draft, setDraft] = useState<Box | null>(null)
   const [drag, setDrag] = useState<DragState | null>(null)
   const [override, setOverride] = useState<Record<string, Box>>({})
+  const [guides, setGuides] = useState<Guides>({ vertical: [], horizontal: [] })
+  const [scroll, setScroll] = useState({ x: 0, y: 0 })
 
-  const canvasWidth = project?.canvas.width ?? 2480
-  const canvasHeight = project?.canvas.height ?? 3508
+  const page = activePageOf(project, activePageId)
 
-  useEffect(() => {
-    const stage = stageRef.current
-    if (!stage) return
-    const update = (): void => {
-      const available = stage.clientWidth - 96
-      setScale(Math.min(Math.max(available / canvasWidth, 0.08), 1))
-    }
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(stage)
-    return () => observer.disconnect()
-  }, [canvasWidth])
+  const fieldContext: FieldContext = useMemo(
+    () => ({
+      date: project?.metadata.date ?? project?.createdAt ?? new Date().toISOString(),
+      title: project?.metadata.title || project?.title,
+      issue: project?.metadata.issue ?? project?.issue,
+      page:
+        project && page
+          ? Math.max(1, project.pages.findIndex((item) => item.id === page.id) + 1)
+          : 1,
+      pageCount: project?.pages.length ?? 1,
+      version: project?.metadata.version,
+      status: project?.metadata.status,
+      publisher: project?.metadata.publisher
+    }),
+    [project, page]
+  )
+  const canvasWidth = page?.canvas.width ?? 2480
+  const canvasHeight = page?.canvas.height ?? 3508
 
+  // 键盘：Delete 删除、Esc 回到选择工具
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Delete' || event.key === 'Backspace') {
-        const target = event.target as HTMLElement | null
-        if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-        deleteSelected()
-      }
+      const target = event.target as HTMLElement | null
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if (event.key === 'Delete' || event.key === 'Backspace') deleteSelected()
+      if (event.key === 'Escape') setTool('select')
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [deleteSelected])
+  }, [deleteSelected, setTool])
+
+  // Ctrl+V 粘贴剪贴板图片（Office 式）
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent): void => {
+      const items = [...(event.clipboardData?.items ?? [])]
+      if (!items.some((item) => item.type.startsWith('image/'))) return
+      event.preventDefault()
+      void pasteImageFromClipboard()
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [pasteImageFromClipboard])
+
+  // Ctrl + 滚轮缩放：必须用非 passive 的原生监听，否则 preventDefault 无效
+  useEffect(() => {
+    const element = wrapRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent): void => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      const current = useWorkbench.getState().zoom
+      setZoom(current * (event.deltaY < 0 ? 1.1 : 1 / 1.1))
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [setZoom])
 
   const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = paperRef.current?.getBoundingClientRect()
     if (!rect) return { x: 0, y: 0 }
-    return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale }
+    return { x: (clientX - rect.left) / zoom, y: (clientY - rect.top) / zoom }
+  }
+
+  /** 拖动时吸附到区域与其他元素的边缘 */
+  const snapBox = (box: Box, excludeId: string): { box: Box; guides: Guides } => {
+    if (!page) return { box, guides: { vertical: [], horizontal: [] } }
+    const threshold = SNAP_PIXELS / zoom
+    const verticalCandidates = new Set<number>()
+    const horizontalCandidates = new Set<number>()
+
+    for (const region of page.regions) {
+      verticalCandidates.add(region.x).add(region.x + region.width)
+      horizontalCandidates.add(region.y).add(region.y + region.height)
+    }
+    for (const element of page.elements) {
+      if (element.id === excludeId) continue
+      verticalCandidates.add(element.x).add(element.x + element.width)
+      horizontalCandidates.add(element.y).add(element.y + element.height)
+    }
+
+    const next = { ...box }
+    const guides: Guides = { vertical: [], horizontal: [] }
+
+    const pick = (candidates: Set<number>, value: number): number | null => {
+      let best: number | null = null
+      for (const candidate of candidates) {
+        if (
+          Math.abs(candidate - value) <= threshold &&
+          (best === null || Math.abs(candidate - value) < Math.abs(best - value))
+        ) {
+          best = candidate
+        }
+      }
+      return best
+    }
+
+    const leftSnap = pick(verticalCandidates, box.x)
+    const rightSnap = pick(verticalCandidates, box.x + box.width)
+    if (leftSnap !== null) {
+      next.x = leftSnap
+      guides.vertical.push(leftSnap)
+    } else if (rightSnap !== null) {
+      next.x = rightSnap - box.width
+      guides.vertical.push(rightSnap)
+    }
+
+    const topSnap = pick(horizontalCandidates, box.y)
+    const bottomSnap = pick(horizontalCandidates, box.y + box.height)
+    if (topSnap !== null) {
+      next.y = topSnap
+      guides.horizontal.push(topSnap)
+    } else if (bottomSnap !== null) {
+      next.y = bottomSnap - box.height
+      guides.horizontal.push(bottomSnap)
+    }
+
+    return { box: next, guides }
   }
 
   const onPaperPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (mode !== 'region' || event.target !== paperRef.current) return
+    if (!project || !page) return
     const point = toLocal(event.clientX, event.clientY)
-    event.currentTarget.setPointerCapture(event.pointerId)
-    setDraft({ x: point.x, y: point.y, width: 0, height: 0 })
+
+    if (tool === 'text' || tool === 'image') {
+      createElementAt(tool === 'text' ? 'Text' : 'Image', {
+        x: point.x,
+        y: point.y,
+        width: tool === 'text' ? 320 : 400,
+        height: tool === 'text' ? 48 : 300
+      })
+      setTool('select')
+      return
+    }
+
+    if (tool === 'region' || tool === 'rect' || tool === 'line') {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      setDraft({ x: point.x, y: point.y, width: 0, height: 0 })
+      return
+    }
+
+    if (event.target === paperRef.current) select([], null)
   }
 
   const onPaperPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    const point = toLocal(event.clientX, event.clientY)
+
     if (draft) {
-      const point = toLocal(event.clientX, event.clientY)
       setDraft({
         x: Math.min(draft.x, point.x),
         y: Math.min(draft.y, point.y),
@@ -110,11 +234,11 @@ export default function CanvasView(): JSX.Element {
       })
       return
     }
+
     if (drag) {
-      const point = toLocal(event.clientX, event.clientY)
       const dx = point.x - drag.startX
       const dy = point.y - drag.startY
-      const next: Box =
+      const raw: Box =
         drag.kind === 'move'
           ? { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }
           : {
@@ -122,17 +246,24 @@ export default function CanvasView(): JSX.Element {
               width: Math.max(8, drag.origin.width + dx),
               height: Math.max(8, drag.origin.height + dy)
             }
-      setOverride((prev) => ({ ...prev, [drag.elementId]: next }))
+      const snapped = snapBox(raw, drag.elementId)
+      setOverride((prev) => ({ ...prev, [drag.elementId]: snapped.box }))
+      setGuides(snapped.guides)
     }
   }
 
   const onPaperPointerUp = (): void => {
     if (draft) {
-      if (draft.width > 20 && draft.height > 20) createRegion(draft)
+      if (draft.width > 12 && draft.height > 12) {
+        if (tool === 'region') createRegion(draft)
+        else if (tool === 'rect') createElementAt('Shape', draft)
+        else if (tool === 'line') createElementAt('Divider', { ...draft, height: 4 })
+      }
       setDraft(null)
-      setMode('select')
+      setTool('select')
       return
     }
+
     if (drag) {
       const box = override[drag.elementId]
       if (box) {
@@ -141,65 +272,138 @@ export default function CanvasView(): JSX.Element {
       }
       setDrag(null)
       setOverride({})
+      setGuides({ vertical: [], horizontal: [] })
     }
   }
 
   const sortedElements = useMemo(
-    () => [...(project?.elements ?? [])].sort((a, b) => a.zIndex - b.zIndex),
-    [project?.elements]
+    () => [...(page?.elements ?? [])].sort((a, b) => a.zIndex - b.zIndex),
+    [page?.elements]
   )
 
+  const horizontalTicks = useMemo(() => {
+    const ticks: { x: number; label?: string }[] = []
+    for (let value = 0; value <= canvasWidth; value += 50) {
+      ticks.push({ x: value, label: value % 100 === 0 ? String(value) : undefined })
+    }
+    return ticks
+  }, [canvasWidth])
+
+  const verticalTicks = useMemo(() => {
+    const ticks: { y: number; label?: string }[] = []
+    for (let value = 0; value <= canvasHeight; value += 50) {
+      ticks.push({ y: value, label: value % 100 === 0 ? String(value) : undefined })
+    }
+    return ticks
+  }, [canvasHeight])
+
+  const stageWidth = canvasWidth * zoom + STAGE_PADDING * 2
+  const stageHeight = canvasHeight * zoom + STAGE_PADDING * 2
+
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <div className="panel-header" style={{ background: 'var(--surface)' }}>
-        <span>出版物画布</span>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <button
-            className={`btn ${mode === 'region' ? 'btn-primary' : 'btn-ghost'}`}
-            disabled={!project}
-            onClick={() => setMode(mode === 'region' ? 'select' : 'region')}
-          >
-            {mode === 'region' ? '取消定义' : '定义区域'}
-          </button>
-          <select
-            value={regionDraftType}
-            onChange={(event) => setRegionDraftType(event.target.value as RegionType)}
-            disabled={!project}
-            style={{ padding: '4px 6px', borderRadius: 6, border: '1px solid var(--line)' }}
-          >
-            {REGION_TYPES.map((type) => (
-              <option key={type.id} value={type.id}>
-                {type.label}
-              </option>
-            ))}
-          </select>
-          <button className="btn btn-ghost" disabled={!project} onClick={addTextElement}>
-            添加文字
-          </button>
-          <span className="badge">{Math.round(scale * 100)}%</span>
-        </div>
+    <div
+      className="canvas-wrap"
+      ref={wrapRef}
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        const paths = [...event.dataTransfer.files]
+          .map((file) => window.pressroom.files.pathForFile(file))
+          .filter((path) => path.length > 0)
+        void insertImagesFromPaths(paths)
+      }}
+    >
+      <div className="ruler-corner" />
+
+      <div className="ruler horizontal">
+        <svg
+          width={stageWidth}
+          height={20}
+          style={{ transform: `translateX(${-scroll.x}px)` }}
+          aria-hidden="true"
+        >
+          {horizontalTicks.map((tick) => {
+            const px = STAGE_PADDING + tick.x * zoom
+            return (
+              <g key={tick.x}>
+                <line x1={px} y1={tick.label ? 8 : 14} x2={px} y2={20} stroke="currentColor" />
+                {tick.label && (
+                  <text x={px + 3} y={10} fontSize={9} fill="currentColor">
+                    {tick.label}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+        </svg>
       </div>
 
-      <div className="canvas-stage" ref={stageRef}>
+      <div className="ruler vertical">
+        <svg
+          width={20}
+          height={stageHeight}
+          style={{ transform: `translateY(${-scroll.y}px)` }}
+          aria-hidden="true"
+        >
+          {verticalTicks.map((tick) => {
+            const py = STAGE_PADDING + tick.y * zoom
+            return (
+              <g key={tick.y}>
+                <line x1={tick.label ? 8 : 14} y1={py} x2={20} y2={py} stroke="currentColor" />
+                {tick.label && (
+                  <text x={2} y={py - 3} fontSize={9} fill="currentColor">
+                    {tick.label}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+        </svg>
+      </div>
+
+      <div
+        className="canvas-stage"
+        ref={stageRef}
+        onScroll={(event) =>
+          setScroll({
+            x: event.currentTarget.scrollLeft,
+            y: event.currentTarget.scrollTop
+          })
+        }
+      >
         {!project && <div className="empty">新建或打开一个项目开始排版。</div>}
-        {project && (
-          <div style={{ width: canvasWidth * scale, height: canvasHeight * scale }}>
+
+        {project && page && (
+          <div style={{ width: canvasWidth * zoom, height: canvasHeight * zoom }}>
             <div
               ref={paperRef}
               className="canvas-paper"
               style={{
                 width: canvasWidth,
                 height: canvasHeight,
-                transform: `scale(${scale})`,
-                transformOrigin: 'top left',
-                backgroundImage: project.background ? `url(${project.background.uri})` : undefined,
-                backgroundSize: 'cover'
+                transform: `scale(${zoom})`,
+                cursor: tool === 'select' ? 'default' : 'crosshair'
               }}
               onPointerDown={onPaperPointerDown}
               onPointerMove={onPaperPointerMove}
               onPointerUp={onPaperPointerUp}
             >
-              {project.regions.map((region) => (
+              {page.background && (
+                <img
+                  src={page.background.uri}
+                  alt=""
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    opacity: page.background.opacity ?? 1,
+                    pointerEvents: 'none'
+                  }}
+                />
+              )}
+              {page.regions.map((region) => (
                 <div
                   key={region.id}
                   className={`canvas-region ${selectedRegionId === region.id ? 'selected' : ''}`}
@@ -211,6 +415,7 @@ export default function CanvasView(): JSX.Element {
                     height: region.height
                   }}
                   onPointerDown={(event) => {
+                    if (tool !== 'select') return
                     event.stopPropagation()
                     select([], region.id)
                   }}
@@ -243,11 +448,16 @@ export default function CanvasView(): JSX.Element {
                       color: element.style.color,
                       backgroundColor:
                         element.type === 'Shape' ? element.style.backgroundColor : undefined,
+                      border:
+                        element.type === 'Shape' && element.style.borderWidth
+                          ? `${element.style.borderWidth}px solid ${element.style.borderColor ?? '#0049AD'}`
+                          : undefined,
                       textAlign: element.style.textAlign,
                       lineHeight: element.style.lineHeight,
                       opacity: element.style.opacity
                     }}
                     onPointerDown={(event) => {
+                      if (tool !== 'select') return
                       event.stopPropagation()
                       select([element.id], element.regionId)
                       if (element.locked) return
@@ -267,11 +477,15 @@ export default function CanvasView(): JSX.Element {
                     }}
                   >
                     {element.type === 'Image' ? (
-                      <img
-                        src={element.content}
-                        alt=""
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      />
+                      element.content ? (
+                        <img
+                          src={element.content}
+                          alt=""
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <span style={{ color: '#7a8aa0', fontSize: 20 }}>图片框</span>
+                      )
                     ) : element.type === 'Divider' ? (
                       <div
                         style={{
@@ -282,12 +496,14 @@ export default function CanvasView(): JSX.Element {
                       />
                     ) : (
                       <span>
-                        {elementText(element, {
-                          issue: project.metadata.issue,
-                          date: project.metadata.date
-                        })}
+                        {elementText(
+                          element,
+                          { issue: project.metadata.issue, date: project.metadata.date },
+                          fieldContext
+                        )}
                       </span>
                     )}
+
                     {selected && !element.locked && (
                       <span
                         className="handle"
@@ -313,6 +529,13 @@ export default function CanvasView(): JSX.Element {
                 )
               })}
 
+              {guides.vertical.map((x) => (
+                <div key={`v-${x}`} className="snap-guide vertical" style={{ left: x }} />
+              ))}
+              {guides.horizontal.map((y) => (
+                <div key={`h-${y}`} className="snap-guide horizontal" style={{ top: y }} />
+              ))}
+
               {draft && (
                 <div
                   className="draft-region"
@@ -328,6 +551,23 @@ export default function CanvasView(): JSX.Element {
           </div>
         )}
       </div>
-    </section>
+
+      {tool === 'region' && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 60,
+            bottom: 12,
+            padding: '4px 10px',
+            background: 'var(--chrome-2)',
+            border: '1px solid var(--line-soft)',
+            borderRadius: 4,
+            color: 'var(--text-2)'
+          }}
+        >
+          在画布上拖拽定义区域（{regionDraftType}）
+        </div>
+      )}
+    </div>
   )
 }

@@ -5,13 +5,19 @@
  * 因此视觉检查与导出可以共用同一份文档，也便于回归比对。
  * Agent 不允许直接产出 HTML 覆盖页面，页面永远由这里的结构化元素生成。
  *
+ * `buildRenderedDocument` 渲染单页（缺省第一页）；`buildMultiPageDocument` 把所有页
+ * 拼成一份带分页符的文档，供多页 PDF 导出。
+ *
  * 区域（regions）只是编辑脚手架，不进入最终版面：这里不画任何区域轮廓，
  * static 区域的内容就是落在其中的元素本身。
  */
+import { hasFieldToken, resolveFieldTemplate, type FieldContext } from '@pressroom/field-templates'
+import { getPage } from '@pressroom/publication-schema'
 import type {
   BackgroundAsset,
   ElementStyle,
   PublicationElement,
+  PublicationPage,
   PublicationProject
 } from '@pressroom/publication-schema'
 import type { RenderedDocument } from './types'
@@ -73,17 +79,53 @@ function renderRichText(content: string): string {
 }
 
 /** 程序化字段：优先取项目元数据，其次取元素自身内容，页码默认 1 */
-function resolveText(element: PublicationElement, project: PublicationProject): string {
+interface PageContext {
+  page: number
+  pageCount: number
+}
+
+/** 程序字段上下文：日期缺失时回退到项目创建时间，保证渲染结果确定（可做 Golden 回归） */
+function fieldContext(project: PublicationProject, page: PageContext): FieldContext {
+  return {
+    date: project.metadata.date ?? project.createdAt,
+    title: project.metadata.title || project.title,
+    issue: project.metadata.issue ?? project.issue,
+    page: page.page,
+    pageCount: page.pageCount,
+    version: project.metadata.version,
+    status: project.metadata.status,
+    publisher: project.metadata.publisher
+  }
+}
+
+function applyTemplate(value: string, project: PublicationProject, page: PageContext): string {
+  return hasFieldToken(value) ? resolveFieldTemplate(value, fieldContext(project, page)) : value
+}
+
+function resolveText(
+  element: PublicationElement,
+  project: PublicationProject,
+  page: PageContext
+): string {
+  // 元素内容自带模板时优先按模板解析，否则沿用元数据回退
+  const templated = hasFieldToken(element.content)
+  let base: string
   switch (element.type) {
     case 'PageNumber':
-      return firstNonEmpty(element.content, '1')
+      base = firstNonEmpty(element.content, '1')
+      break
     case 'DateField':
-      return firstNonEmpty(project.metadata.date, element.content)
+      base = templated ? element.content : firstNonEmpty(project.metadata.date, element.content)
+      break
     case 'IssueNumber':
-      return firstNonEmpty(project.metadata.issue, project.issue, element.content)
+      base = templated
+        ? element.content
+        : firstNonEmpty(project.metadata.issue, project.issue, element.content)
+      break
     default:
-      return element.content
+      base = element.content
   }
+  return applyTemplate(base, project, page)
 }
 
 /** content 可以是图片地址，也可以是 project.assets 里的资源 id */
@@ -140,7 +182,11 @@ function styleDeclarations(style: ElementStyle, withBorder = true): string[] {
 
 const TEXT_EXTRA = ['white-space: pre-wrap', 'overflow-wrap: break-word']
 
-function renderElement(element: PublicationElement, project: PublicationProject): string {
+function renderElement(
+  element: PublicationElement,
+  project: PublicationProject,
+  page: PageContext
+): string {
   const attributes =
     `class="el el-${element.type.toLowerCase()}"` +
     ` data-element-id="${escapeHtml(element.id)}"` +
@@ -158,9 +204,9 @@ function renderElement(element: PublicationElement, project: PublicationProject)
     case 'PageNumber':
     case 'DateField':
     case 'IssueNumber':
-      return `<div ${attributes} style="${style(TEXT_EXTRA)}">${escapeHtml(resolveText(element, project))}</div>`
+      return `<div ${attributes} style="${style(TEXT_EXTRA)}">${escapeHtml(resolveText(element, project, page))}</div>`
     case 'RichText':
-      return `<div ${attributes} style="${style(TEXT_EXTRA)}">${renderRichText(element.content)}</div>`
+      return `<div ${attributes} style="${style(TEXT_EXTRA)}">${renderRichText(applyTemplate(element.content, project, page))}</div>`
     case 'Image': {
       const uri = resolveImageUri(element, project)
       const src = uri.length > 0 ? ` src="${escapeHtml(uri)}"` : ''
@@ -203,16 +249,26 @@ function orderedElements(elements: PublicationElement[]): PublicationElement[] {
     .map((entry) => entry.element)
 }
 
-export function buildRenderedDocument(project: PublicationProject): RenderedDocument {
-  const { width, height } = project.canvas
-  const page = [
-    renderBackground(project.background),
-    ...orderedElements(project.elements)
+/** 单页版面容器 */
+function renderPageDiv(page: PublicationPage, project: PublicationProject, pageNumber = 1): string {
+  const { width, height } = page.canvas
+  const pageContext: PageContext = { page: pageNumber, pageCount: project.pages.length }
+  const content = [
+    renderBackground(page.background),
+    ...orderedElements(page.elements)
       .filter((element) => element.visible)
-      .map((element) => renderElement(element, project))
+      .map((element) => renderElement(element, project, pageContext))
   ].filter((markup) => markup.length > 0)
 
-  const html = [
+  return [
+    `<div class="page" style="position: relative; overflow: hidden; background: #fff; width: ${px(width)}; height: ${px(height)};">`,
+    ...content,
+    '</div>'
+  ].join('\n')
+}
+
+function documentHead(project: PublicationProject): string[] {
+  return [
     '<!doctype html>',
     '<html lang="zh-CN">',
     '<head>',
@@ -223,13 +279,46 @@ export function buildRenderedDocument(project: PublicationProject): RenderedDocu
     `body { font-family: ${DEFAULT_FONT_STACK}; }`,
     '</style>',
     '</head>',
-    '<body>',
-    `<div class="page" style="position: relative; overflow: hidden; background: #fff; width: ${px(width)}; height: ${px(height)};">`,
-    ...page,
-    '</div>',
+    '<body>'
+  ]
+}
+
+/** 渲染项目中的某一页（缺省第一页） */
+export function buildRenderedDocument(
+  project: PublicationProject,
+  pageId?: string
+): RenderedDocument {
+  const page = getPage(project, pageId)
+  if (!page) throw new Error(`页面 ${pageId ?? ''} 不存在`)
+  const { width, height } = page.canvas
+
+  const html = [
+    ...documentHead(project),
+    renderPageDiv(page, project, Math.max(1, project.pages.indexOf(page) + 1)),
     '</body>',
     '</html>'
   ].join('\n')
+
+  return { html, width, height }
+}
+
+/**
+ * 把项目里的每一页拼成一份文档：除最后一页外每页都带 `page-break-after: always`，
+ * 导出 PDF 时一页版面正好对应一页纸（尾页不带分页符，避免多出空白页）。
+ */
+export function buildMultiPageDocument(project: PublicationProject): RenderedDocument {
+  const pages = project.pages
+  if (pages.length === 0) throw new Error('项目没有页面')
+
+  const blocks = pages.map((page, index) => {
+    const isLast = index === pages.length - 1
+    const style = isLast ? '' : ' style="page-break-after: always; break-after: page;"'
+    return `<div class="page-block"${style}>\n${renderPageDiv(page, project, index + 1)}\n</div>`
+  })
+
+  const width = Math.max(...pages.map((page) => page.canvas.width))
+  const height = Math.max(...pages.map((page) => page.canvas.height))
+  const html = [...documentHead(project), ...blocks, '</body>', '</html>'].join('\n')
 
   return { html, width, height }
 }
