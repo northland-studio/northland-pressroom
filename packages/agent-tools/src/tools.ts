@@ -324,9 +324,9 @@ const planSpecSchema = z.object({
   height: z.number().positive(),
   style: z
     .object({
-      fontSize: z.number().optional(),
+      fontSize: z.number().positive().optional(),
       fontWeight: z.number().optional(),
-      lineHeight: z.number().optional(),
+      lineHeight: z.number().positive().optional(),
       textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
       color: z.string().optional(),
       objectFit: z.enum(['cover', 'contain', 'fill']).optional()

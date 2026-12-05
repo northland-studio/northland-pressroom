@@ -156,6 +156,10 @@ export function addRegion(
     const reason = agentBlockReason(page, undefined, region)
     if (reason) return unchanged(project, reason)
   }
+  // 区域宽高必须为正：零尺寸区域会让 .xpress 无法再通过校验
+  if (!(region.width > 0) || !(region.height > 0)) {
+    return unchanged(project, '区域宽高必须大于 0')
+  }
   const before = snapshot(page)
   const after: ProjectSnapshot = {
     pageId: page.id,
@@ -182,6 +186,11 @@ export function updateRegion(
   if (isAgent(source)) {
     const reason = agentBlockReason(page, undefined, region)
     if (reason) return unchanged(project, reason)
+  }
+  const nextWidth = patch.width ?? region.width
+  const nextHeight = patch.height ?? region.height
+  if (!(nextWidth > 0) || !(nextHeight > 0)) {
+    return unchanged(project, '区域宽高必须大于 0')
   }
   const before = snapshot(page)
   const after: ProjectSnapshot = {
@@ -226,6 +235,17 @@ export function deleteRegion(
 
 // --------------------------------------------------------------- Element
 
+/**
+ * 写入前清理样式里的非法数值：字号 / 行高必须为正数。
+ * 任何来源（UI 输入框被清空、Agent 传入 0）都不能把项目写成无法再打开的状态。
+ */
+function sanitizeStyle(style: PublicationElement['style']): PublicationElement['style'] {
+  const next = { ...style }
+  if (next.fontSize !== undefined && !(next.fontSize > 0)) delete next.fontSize
+  if (next.lineHeight !== undefined && !(next.lineHeight > 0)) delete next.lineHeight
+  return next
+}
+
 export function addElement(
   project: PublicationProject,
   element: PublicationElement,
@@ -241,7 +261,10 @@ export function addElement(
   const before = snapshot(page)
   const after: ProjectSnapshot = {
     pageId: page.id,
-    elements: [...before.elements, structuredClone(element)],
+    elements: [
+      ...before.elements,
+      structuredClone({ ...element, style: sanitizeStyle(element.style) })
+    ],
     regions: before.regions
   }
   return {
@@ -268,7 +291,9 @@ export function updateElement(
   const before = snapshot(page)
   const after: ProjectSnapshot = {
     pageId: page.id,
-    elements: before.elements.map((e) => (e.id === elementId ? { ...e, ...patch } : e)),
+    elements: before.elements.map((e) =>
+      e.id === elementId ? { ...e, ...patch, style: sanitizeStyle(patch.style ?? e.style) } : e
+    ),
     regions: before.regions
   }
   return {

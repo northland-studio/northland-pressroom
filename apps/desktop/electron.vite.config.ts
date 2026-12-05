@@ -14,10 +14,14 @@ const WORKSPACE_PACKAGES = [
   '@pressroom/site-xuanjian'
 ]
 
+// 打包后 asar 不含 node_modules：主进程用到的运行时依赖必须一起打进去，
+// 否则安装到没有 node_modules 的机器上会 ERR_MODULE_NOT_FOUND。
+const MAIN_BUNDLED_DEPS = ['zod']
+
 export default defineConfig({
   main: {
     // workspace 包以 TS 源码形式导出，必须打进主进程，不能外部化给 Node 运行时
-    plugins: [externalizeDepsPlugin({ exclude: WORKSPACE_PACKAGES })],
+    plugins: [externalizeDepsPlugin({ exclude: [...WORKSPACE_PACKAGES, ...MAIN_BUNDLED_DEPS] })],
     build: {
       lib: { entry: resolve(__dirname, 'src/main/index.ts') }
     }

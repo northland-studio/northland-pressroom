@@ -131,6 +131,32 @@ describe('publication-schema', () => {
     expect(validateProject(parsed.value).ok).toBe(true)
   })
 
+  it('parseProject 容忍历史快照里的非法字号（丢弃该字段而不是拒绝整个文件）', () => {
+    const project = createEmptyProject({ publicationType: 'xuanjian-weekly', title: '第 86 期' })
+    project.pages[0]?.elements.push(textElement({ style: { fontSize: 0, lineHeight: -1 } }))
+    const file = JSON.parse(serializeProject(project)) as {
+      project: { history: { entries: Array<Record<string, unknown>> } }
+    }
+    const broken = textElement({ style: { fontSize: 0, color: '#000000' } })
+    file.project.history.entries.push({
+      id: 'hist_broken',
+      at: '2026-12-05T00:00:00.000Z',
+      source: 'manual',
+      label: '修改 Text 元素',
+      before: { pageId: 'page_1', elements: [broken], regions: [] },
+      after: { pageId: 'page_1', elements: [broken], regions: [] }
+    })
+
+    const parsed = parseProject(JSON.stringify(file))
+
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const entry = parsed.value.history.entries.at(-1)
+    expect(entry?.after.elements[0]?.style.fontSize).toBeUndefined()
+    expect(entry?.after.elements[0]?.style.color).toBe('#000000')
+    expect(parsed.value.pages[0]?.elements[0]?.style.fontSize).toBeUndefined()
+  })
+
   it('parseProject 拒绝非法文件', () => {
     expect(parseProject('not json').ok).toBe(false)
     expect(parseProject(JSON.stringify({ format: 'other' })).ok).toBe(false)

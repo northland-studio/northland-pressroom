@@ -72,11 +72,18 @@ export const regionSchema = z.object({
   locked: z.boolean()
 })
 
+/**
+ * 读取时容忍非法正数：直接丢弃该字段，而不是让整份项目无法打开。
+ * 历史快照里出现 fontSize: 0 之类的问题不应该毁掉整个 .xpress。
+ */
+const positiveOrDrop = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+
 export const elementStyleSchema = z.object({
   fontFamily: z.string().optional(),
-  fontSize: z.number().positive().optional(),
+  fontSize: z.preprocess(positiveOrDrop, z.number().positive().optional()),
   fontWeight: z.number().optional(),
-  lineHeight: z.number().positive().optional(),
+  lineHeight: z.preprocess(positiveOrDrop, z.number().positive().optional()),
   letterSpacing: z.number().optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
   color: z.string().optional(),

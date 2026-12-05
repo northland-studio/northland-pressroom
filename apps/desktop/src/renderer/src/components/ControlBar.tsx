@@ -145,16 +145,19 @@ export default function ControlBar(): JSX.Element {
           <input
             className="ctrl-input"
             type="number"
+            min={1}
             value={element.style.fontSize ?? 16}
             onChange={(event) => {
-              if (!project || !page) return
+              const fontSize = Number(event.target.value)
+              // 输入框被清空时 Number('') 是 0：非法值不写入项目
+              if (!project || !page || !Number.isFinite(fontSize) || fontSize <= 0) return
               useWorkbench
                 .getState()
                 .apply(
                   updateElement(
                     project,
                     element.id,
-                    { style: { ...element.style, fontSize: Number(event.target.value) } },
+                    { style: { ...element.style, fontSize } },
                     'manual',
                     page.id
                   )

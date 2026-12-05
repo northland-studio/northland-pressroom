@@ -16,6 +16,7 @@ import {
   renamePage,
   ungroupElements,
   undo,
+  updateElement,
   updateRegion
 } from './operations'
 import { createEmptyProject } from './project'
@@ -74,6 +75,26 @@ function projectWithRegion(): PublicationProject {
 }
 
 describe('publication-schema operations', () => {
+  it('写入时丢弃非法的字号与行高，区域宽高必须为正', () => {
+    const project = projectWithRegion()
+    const added = addElement(project, element({ style: { fontSize: 0, lineHeight: -1 } }), 'manual')
+    expect(added.changed).toBe(true)
+    expect(pageOf(added.project).elements[0]?.style.fontSize).toBeUndefined()
+    expect(pageOf(added.project).elements[0]?.style.lineHeight).toBeUndefined()
+
+    const updated = updateElement(added.project, 'el_1', { style: { fontSize: 0 } }, 'manual')
+    expect(updated.changed).toBe(true)
+    expect(pageOf(updated.project).elements[0]?.style.fontSize).toBeUndefined()
+
+    const zeroRegion = addRegion(project, region({ id: 'reg_zero', width: 0 }), 'manual')
+    expect(zeroRegion.changed).toBe(false)
+    expect(zeroRegion.reason).toContain('大于 0')
+
+    const shrunk = updateRegion(project, 'reg_1', { height: 0 }, 'manual')
+    expect(shrunk.changed).toBe(false)
+    expect(shrunk.reason).toContain('大于 0')
+  })
+
   it('人工操作写入 history 并可 undo / redo', () => {
     let project = projectWithRegion()
     project = addElement(project, element(), 'manual').project

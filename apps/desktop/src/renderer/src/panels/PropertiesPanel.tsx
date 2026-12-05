@@ -162,8 +162,14 @@ export default function PropertiesPanel(): JSX.Element {
             <label>样式</label>
             <input
               type="number"
+              min={1}
               value={element.style.fontSize ?? 16}
-              onChange={(event) => patchStyle({ fontSize: Number(event.target.value) })}
+              onChange={(event) => {
+                const fontSize = Number(event.target.value)
+                // 输入框被清空时 Number('') 是 0：非法值不写入项目
+                if (!Number.isFinite(fontSize) || fontSize <= 0) return
+                patchStyle({ fontSize })
+              }}
             />
             <input
               type="color"
