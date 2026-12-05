@@ -137,6 +137,10 @@ export interface PublicationMetadata {
   publisher?: string
   status: PublicationStatus
   version: number
+  /** 站点侧已发布记录的 id（xuanjian.top posts.id），用于重发/下架 */
+  publishedPostId?: number
+  publishedAt?: string
+  publishedImageUrl?: string
   createdAt: string
   updatedAt: string
 }

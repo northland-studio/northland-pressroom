@@ -12,6 +12,9 @@ export default function TopBar(): JSX.Element {
   const redoAction = useWorkbench((s) => s.redoAction)
   const toggleTheme = useWorkbench((s) => s.toggleTheme)
   const showToast = useWorkbench((s) => s.showToast)
+  const siteBusy = useWorkbench((s) => s.siteBusy)
+  const publishIssue = useWorkbench((s) => s.publishIssue)
+  const unpublishIssue = useWorkbench((s) => s.unpublishIssue)
 
   const exportFile = async (format: 'png' | 'pdf'): Promise<void> => {
     if (!project) return
@@ -82,11 +85,21 @@ export default function TopBar(): JSX.Element {
       </button>
       <button
         className="btn btn-accent"
-        disabled={!project}
-        onClick={() => showToast('发布能力在 Publication 阶段接入')}
+        disabled={!project || siteBusy}
+        onClick={() => void publishIssue()}
+        title="渲染整版 PNG 并发布到 xuanjian.top"
       >
-        发布
+        {project?.metadata.publishedPostId ? '重新发布' : '发布'}
       </button>
+      {project?.metadata.publishedPostId && (
+        <button
+          className="btn btn-danger"
+          disabled={siteBusy}
+          onClick={() => void unpublishIssue()}
+        >
+          下架
+        </button>
+      )}
       <button className="btn btn-ghost" onClick={toggleTheme} title="切换深色模式">
         {theme === 'light' ? '深色' : '浅色'}
       </button>

@@ -139,6 +139,9 @@ export const metadataSchema = z.object({
   publisher: z.string().optional(),
   status: publicationStatusSchema,
   version: z.number().int().min(1),
+  publishedPostId: z.number().int().positive().optional(),
+  publishedAt: z.string().optional(),
+  publishedImageUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 })

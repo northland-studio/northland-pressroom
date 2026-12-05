@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
@@ -152,6 +153,47 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.checksRunProgrammatic, async (_event, project: PublicationProject) =>
     runProgrammaticChecks(project)
   )
+
+  // -------------------------------------------------------------------- 发布
+
+  ipcMain.handle(IPC.publishIssue, async (_event, project: PublicationProject) => {
+    const checks = runProgrammaticChecks(project)
+    const blocking = checks.filter((check) => check.severity === 'error')
+    const missingMetadata = !project.metadata.title || !project.metadata.issue
+    if (blocking.length > 0 || missingMetadata) {
+      return { postId: 0, imageUrl: '', blockingChecks: blocking }
+    }
+
+    const outDir = await mkdtemp(join(tmpdir(), 'pressroom-publish-'))
+    const rendered = await renderProject({
+      project,
+      format: 'png',
+      outDir,
+      fileName: `${project.metadata.issue ?? 'issue'}.png`
+    })
+    const imageUrl = await site.uploadFile(
+      rendered.filePath,
+      basename(rendered.filePath),
+      new Uint8Array(await readFile(rendered.filePath))
+    )
+
+    const title = `${project.metadata.title} ${project.metadata.issue ?? ''}（${
+      project.metadata.date ?? new Date().toISOString().slice(0, 10)
+    }）`.trim()
+    const content = [
+      '本期由 Northland Pressroom 生成。',
+      project.metadata.issue ? `期号：${project.metadata.issue}` : '',
+      project.metadata.editor ? `编辑：${project.metadata.editor}` : '',
+      project.metadata.publisher ? `发布：${project.metadata.publisher}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n')
+
+    const published = await site.publish({ title, content, tags: '周报', images: [imageUrl] })
+    return { postId: published.postId, imageUrl, blockingChecks: [] }
+  })
+
+  ipcMain.handle(IPC.publishUnpublish, async (_event, postId: number) => site.unpublish(postId))
 
   // 以下能力在后续 Phase 实现（Agent Runtime）
   ipcMain.handle(IPC.agentStart, notImplemented(IPC.agentStart))

@@ -18,7 +18,7 @@ import {
   type PublicationRegion,
   type RegionType
 } from '@pressroom/publication-schema'
-import { createId } from '@pressroom/shared'
+import { createId, nowIso } from '@pressroom/shared'
 import type { SiteUser, Submission } from '@pressroom/site-xuanjian'
 import type { AgentTimelineEvent } from '../../../shared/ipc'
 
@@ -66,6 +66,8 @@ interface WorkbenchState {
   logoutSite: () => Promise<void>
   loadSubmissions: (keyword?: string) => Promise<void>
   runChecks: () => Promise<void>
+  publishIssue: () => Promise<void>
+  unpublishIssue: () => Promise<void>
 
   apply: (result: OperationResult) => boolean
   newProject: () => Promise<void>
@@ -161,6 +163,69 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       get().showToast(`程序化检查完成：${checks.length} 条`)
     } catch (error) {
       get().showToast((error as Error).message)
+    }
+  },
+
+  publishIssue: async () => {
+    const { project } = get()
+    if (!project) return
+    if (!window.confirm('确认发布到 xuanjian.top？将重新渲染整版 PNG 并创建日报帖。')) return
+    set({ siteBusy: true })
+    try {
+      const result = await window.pressroom.publish.issue(project)
+      if (result.blockingChecks.length > 0) {
+        set({ project: { ...project, checks: result.blockingChecks }, dirty: true })
+        get().showToast(`存在 ${result.blockingChecks.length} 个阻断性检查项，无法发布`)
+        return
+      }
+      set({
+        project: {
+          ...project,
+          metadata: {
+            ...project.metadata,
+            status: 'published',
+            publishedPostId: result.postId,
+            publishedAt: nowIso(),
+            publishedImageUrl: result.imageUrl
+          },
+          checks: []
+        },
+        dirty: true
+      })
+      get().showToast(`已发布：postId ${result.postId}`)
+    } catch (error) {
+      get().showToast((error as Error).message)
+    } finally {
+      set({ siteBusy: false })
+    }
+  },
+
+  unpublishIssue: async () => {
+    const { project } = get()
+    const postId = project?.metadata.publishedPostId
+    if (!project || !postId) return
+    if (!window.confirm(`确认下架？站点会物理删除帖子 ${postId}，此操作不可撤销。`)) return
+    set({ siteBusy: true })
+    try {
+      await window.pressroom.publish.unpublish(postId)
+      set({
+        project: {
+          ...project,
+          metadata: {
+            ...project.metadata,
+            status: 'unpublished',
+            publishedPostId: undefined,
+            publishedAt: undefined,
+            publishedImageUrl: undefined
+          }
+        },
+        dirty: true
+      })
+      get().showToast('已下架')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    } finally {
+      set({ siteBusy: false })
     }
   },
 

@@ -60,6 +60,14 @@ export interface PressroomApi {
   checks: {
     runProgrammatic(project: PublicationProject): Promise<CheckResult[]>
   }
+  publish: {
+    issue(project: PublicationProject): Promise<{
+      postId: number
+      imageUrl: string
+      blockingChecks: CheckResult[]
+    }>
+    unpublish(postId: number): Promise<void>
+  }
   site: {
     isLoggedIn(): Promise<boolean>
     login(): Promise<SiteUser>
@@ -93,6 +101,8 @@ export const IPC = {
   agentApprove: 'agent:approve',
   agentEvent: 'agent:event',
   checksRunProgrammatic: 'checks:run-programmatic',
+  publishIssue: 'publish:issue',
+  publishUnpublish: 'publish:unpublish',
   siteIsLoggedIn: 'site:is-logged-in',
   siteLogin: 'site:login',
   siteLogout: 'site:logout',

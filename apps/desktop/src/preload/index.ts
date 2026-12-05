@@ -33,6 +33,10 @@ const api: PressroomApi = {
   checks: {
     runProgrammatic: (project) => ipcRenderer.invoke(IPC.checksRunProgrammatic, project)
   },
+  publish: {
+    issue: (project) => ipcRenderer.invoke(IPC.publishIssue, project),
+    unpublish: (postId) => ipcRenderer.invoke(IPC.publishUnpublish, postId)
+  },
   site: {
     isLoggedIn: () => ipcRenderer.invoke(IPC.siteIsLoggedIn),
     login: () => ipcRenderer.invoke(IPC.siteLogin),
