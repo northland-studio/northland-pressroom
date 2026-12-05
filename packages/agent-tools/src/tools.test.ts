@@ -353,6 +353,40 @@ describe('agent tools', () => {
     expect(harness.getProject().sourceRefs[0]).toMatchObject({ kind: 'manual' })
   })
 
+  it('apply_layout_plan 跳过不可用的图片规格', async () => {
+    const harness = createHarness()
+    const result = (await toolOf('apply_layout_plan').execute(
+      {
+        specs: [
+          {
+            regionId: 'r_agent',
+            type: 'Image',
+            content: 'svg:',
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300
+          },
+          {
+            regionId: 'r_agent',
+            type: 'Text',
+            content: '正文',
+            x: 0,
+            y: 320,
+            width: 400,
+            height: 100
+          }
+        ]
+      },
+      harness.ctx
+    )) as { ok: boolean; created: string[]; skippedImageSpecs: number }
+
+    expect(result.ok).toBe(true)
+    expect(result.skippedImageSpecs).toBe(1)
+    expect(pageOf(harness.getProject()).elements).toHaveLength(1)
+    expect(firstElement(harness.getProject()).type).toBe('Text')
+  })
+
   it('create_layout_plan 按画布推导字号、支持多栏并返回填充率', async () => {
     const harness = createHarness()
     const canvasWidth = pageOf(harness.getProject()).canvas.width

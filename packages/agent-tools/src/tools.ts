@@ -1256,11 +1256,19 @@ const applyLayoutPlanTool = defineTool({
 
     // 字号下限兜底：模型传入过小的字号时抬到画布最小字号，避免 text_too_small
     const minSize = minFontSize(page.canvas.width)
-    const specs = requested.map((spec) =>
+    const clamped = requested.map((spec) =>
       spec.style?.fontSize !== undefined && spec.style.fontSize < minSize
         ? { ...spec, style: { ...spec.style, fontSize: minSize } }
         : spec
     )
+    // 拦截假图：图片规格的地址必须可用，否则跳过（返回 skippedImageSpecs 让模型改用色块/分隔线）
+    const specs = clamped.filter(
+      (spec) => spec.type !== 'Image' || isUsableImageUri(spec.content ?? '')
+    )
+    const skippedImageSpecs = clamped.length - specs.length
+    if (specs.length === 0) {
+      return failure('没有可用的规格：图片地址不可用，改用 create_text + 色块 / 分隔线')
+    }
 
     const overflow = specs.filter((spec) => {
       const region = regions.get(spec.regionId)
@@ -1311,7 +1319,7 @@ const applyLayoutPlanTool = defineTool({
       if (blocked) return { ...blocked, created }
       created.push(element.id)
     }
-    return { ok: true, pageId: page.id, created }
+    return { ok: true, pageId: page.id, created, skippedImageSpecs }
   }
 })
 
