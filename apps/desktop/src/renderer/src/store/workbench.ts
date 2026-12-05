@@ -26,6 +26,7 @@ import {
   type RegionType
 } from '@pressroom/publication-schema'
 import { createId, nowIso } from '@pressroom/shared'
+import type { AgentSkill } from '@pressroom/agent-core'
 import type { SiteUser, Submission } from '@pressroom/site-xuanjian'
 import type { AgentTimelineEvent, ImportedImage } from '../../../shared/ipc'
 import { DEFAULT_SETTINGS, type AppSettings } from '../../../shared/settings'
@@ -83,6 +84,8 @@ interface WorkbenchState {
   hasApiKey: boolean
   settings: AppSettings
   settingsOpen: boolean
+  skills: AgentSkill[]
+  skillsDir: string
   agentRunning: boolean
   tool: Tool
   zoom: number
@@ -110,6 +113,7 @@ interface WorkbenchState {
   saveApiKey: (apiKey: string) => Promise<void>
   clearApiKey: () => Promise<void>
   loadSettings: () => Promise<void>
+  loadSkills: () => Promise<void>
   saveSettings: (patch: Partial<AppSettings>) => Promise<void>
   resetSettings: () => Promise<void>
   setSettingsOpen: (open: boolean) => void
@@ -188,6 +192,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   hasApiKey: false,
   settings: DEFAULT_SETTINGS,
   settingsOpen: false,
+  skills: [],
+  skillsDir: '',
   agentRunning: false,
   tool: 'select',
   zoom: 0.3,
@@ -803,6 +809,15 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       get().setTheme(settings.ui.theme)
     } catch {
       set({ settings: DEFAULT_SETTINGS })
+    }
+  },
+
+  loadSkills: async () => {
+    try {
+      const { skills, dir } = await window.pressroom.skills.list()
+      set({ skills, skillsDir: dir })
+    } catch {
+      set({ skills: [], skillsDir: '' })
     }
   },
 

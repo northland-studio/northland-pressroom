@@ -92,6 +92,30 @@ export interface ApprovalRequest {
   message: string
 }
 
+/**
+ * 版式提示：由排版 skill 提供，工具据此推导字号与栏数。
+ * 字号 = 画布宽度 ÷ 系数，系数越小字号越大。
+ */
+export interface LayoutHint {
+  typeScale: {
+    headline: number
+    subhead: number
+    body: number
+    caption: number
+  }
+  /** 默认栏数 */
+  columns: number
+}
+
+/** 未启用任何排版 skill 时的兜底：正文约为画布宽度的 1/62 */
+export const DEFAULT_LAYOUT_HINT: LayoutHint = {
+  typeScale: { headline: 20, subhead: 38, body: 62, caption: 78 },
+  columns: 1
+}
+
+/** 字号下限系数：与 layout-engine 的 text_too_small 检查保持一致 */
+export const MIN_FONT_SIZE_DIVISOR = 80
+
 export interface ToolContext {
   /** 权威项目状态；每次都重新读取，禁止缓存 */
   getProject(): PublicationProject
@@ -107,4 +131,6 @@ export interface ToolContext {
   /** 为 true 时 Agent 不得再发起新的 Tool Call */
   shouldStop(): boolean
   outDir: string
+  /** 排版 skill 提供的版式提示；缺省时工具使用 DEFAULT_LAYOUT_HINT */
+  layout?: LayoutHint
 }

@@ -6,7 +6,7 @@
  *
  * 多页：每个检查函数接受项目或单个页面。项目级数据（assets / sourceRefs / metadata）
  * 只有在传入项目时才可用；直接传入页面时，来源引用与元数据类检查跳过。
- * `runProgrammaticChecks(project)` 对每一页各跑一遍 12 类检查，结果带 `pageId`。
+ * `runProgrammaticChecks(project)` 对每一页各跑一遍 14 类检查，结果带 `pageId`。
  *
  * 约定：
  * - 几何/渲染类检查（bounds / overflow / element_collision / locked_region_violation /
@@ -52,6 +52,8 @@ export type ProgrammaticCheckKind =
   | 'invalid_source_reference'
   | 'missing_metadata'
   | 'invalid_page_number'
+  | 'text_too_small'
+  | 'sparse_region'
 
 /** 检查目标：整个项目（取第一页 + 项目级数据）或单个页面 */
 export type CheckTarget = PublicationProject | PublicationPage
@@ -79,6 +81,21 @@ const DEFAULT_LINE_HEIGHT = 1.5
 const CHAR_WIDTH_RATIO = 1
 
 const TEXT_ELEMENT_TYPES: readonly ElementType[] = ['Text', 'RichText', 'Caption']
+
+/** 会渲染出文字的元素类型（程序字段同样按字号判定） */
+const SIZED_TEXT_ELEMENT_TYPES: readonly ElementType[] = [
+  'Text',
+  'RichText',
+  'Caption',
+  'PageNumber',
+  'DateField',
+  'IssueNumber'
+]
+
+/** 最小字号 = 画布宽度 ÷ 该系数（2480px 画布约 31px），低于它印出来基本看不清 */
+const MIN_FONT_SIZE_DIVISOR = 80
+/** Agent 工作区的最低填充率：元素覆盖面积占比低于它视为「太空旷」 */
+const MIN_REGION_FILL_RATIO = 0.25
 
 const IMAGE_EXTENSIONS: readonly string[] = [
   '.png',
@@ -528,6 +545,64 @@ const checkInvalidPageNumberOnPage: PageCheck = ({ page }) => {
   return results
 }
 
+// ---------------------------------------------------------- 13 text_too_small
+
+const checkTextTooSmallOnPage: PageCheck = ({ page }) => {
+  const results: CheckResult[] = []
+  if (page.canvas.width <= 0) return results
+  const minimum = page.canvas.width / MIN_FONT_SIZE_DIVISOR
+  for (const element of visibleElements(page)) {
+    if (!SIZED_TEXT_ELEMENT_TYPES.includes(element.type)) continue
+    if (element.content.trim().length === 0) continue
+    const fontSize = element.style.fontSize ?? DEFAULT_FONT_SIZE
+    if (fontSize >= minimum) continue
+    results.push(
+      createCheck(page.id, {
+        kind: 'text_too_small',
+        severity: 'warning',
+        message: `${label(element)}字号 ${Math.round(fontSize)}px 小于该版面最小字号 ${Math.round(
+          minimum
+        )}px（画布宽 ${page.canvas.width}px ÷ ${MIN_FONT_SIZE_DIVISOR}）`,
+        elementIds: [element.id]
+      })
+    )
+  }
+  return results
+}
+
+// ------------------------------------------------------------ 14 sparse_region
+
+const checkSparseRegionOnPage: PageCheck = ({ page }) => {
+  const elements = visibleElements(page)
+  const results: CheckResult[] = []
+  for (const region of page.regions) {
+    if (region.type !== 'agent_workspace') continue
+    const regionBox = toBox(region)
+    const regionArea = regionBox.width * regionBox.height
+    if (regionArea <= 0) continue
+    const occupants = elements.filter((element) => occupiesRegion(element, region))
+    // 完全空白的区域由 empty_required_region 报告，这里不重复
+    if (occupants.length === 0) continue
+    const covered = occupants.reduce(
+      (sum, element) => sum + intersectionArea(regionBox, toBox(element)),
+      0
+    )
+    const ratio = Math.min(1, covered / regionArea)
+    if (ratio >= MIN_REGION_FILL_RATIO) continue
+    results.push(
+      createCheck(page.id, {
+        kind: 'sparse_region',
+        severity: 'warning',
+        message: `Agent 工作区「${region.name}」填充率仅 ${Math.round(
+          ratio * 100
+        )}%，低于 ${Math.round(MIN_REGION_FILL_RATIO * 100)}%：内容太少或元素太小`,
+        regionIds: [region.id]
+      })
+    )
+  }
+  return results
+}
+
 // ------------------------------------------------------------------- 汇总
 
 const PAGE_CHECKS: readonly PageCheck[] = [
@@ -542,7 +617,9 @@ const PAGE_CHECKS: readonly PageCheck[] = [
   checkEmptyRequiredRegionOnPage,
   checkInvalidSourceReferenceOnPage,
   checkMissingMetadataOnPage,
-  checkInvalidPageNumberOnPage
+  checkInvalidPageNumberOnPage,
+  checkTextTooSmallOnPage,
+  checkSparseRegionOnPage
 ]
 
 export function checkBounds(target: CheckTarget): CheckResult[] {
@@ -593,6 +670,14 @@ export function checkInvalidPageNumber(target: CheckTarget): CheckResult[] {
   return checkInvalidPageNumberOnPage(contextOf(target))
 }
 
+export function checkTextTooSmall(target: CheckTarget): CheckResult[] {
+  return checkTextTooSmallOnPage(contextOf(target))
+}
+
+export function checkSparseRegion(target: CheckTarget): CheckResult[] {
+  return checkSparseRegionOnPage(contextOf(target))
+}
+
 export const PROGRAMMATIC_CHECKS: readonly ProgrammaticCheck[] = [
   checkBounds,
   checkOverflow,
@@ -605,7 +690,9 @@ export const PROGRAMMATIC_CHECKS: readonly ProgrammaticCheck[] = [
   checkEmptyRequiredRegion,
   checkInvalidSourceReference,
   checkMissingMetadata,
-  checkInvalidPageNumber
+  checkInvalidPageNumber,
+  checkTextTooSmall,
+  checkSparseRegion
 ]
 
 function compareChecks(a: CheckResult, b: CheckResult): number {
@@ -625,7 +712,7 @@ function runPageChecks(context: CheckContext): CheckResult[] {
 }
 
 /**
- * 对每一页各跑一遍 12 类检查；结果按页面顺序排列，页内按
+ * 对每一页各跑一遍 14 类检查；结果按页面顺序排列，页内按
  * kind → 首个元素 id → 首个区域 id → message 稳定排序。
  */
 export function runProgrammaticChecks(project: PublicationProject): CheckResult[] {

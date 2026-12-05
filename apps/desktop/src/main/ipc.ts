@@ -15,6 +15,7 @@ import { inlineLocalImages } from './asset-inline'
 import { scanSystemFonts } from './font-list'
 import { importImageFromPath, pickAndImportImages, saveClipboardImage } from './image-insert'
 import { loadProjectFile, saveProjectFile } from './project-store'
+import { listSkills, skillsDir } from './skills-store'
 import { clearModelApiKey, getOAuthTokens, hasModelApiKey, setModelApiKey } from './secure-store'
 import { getSettings, resetSettings, setSettings } from './settings-store'
 import { SiteSession } from './site-session'
@@ -101,6 +102,8 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.fontsList, async () => scanSystemFonts())
+
+  ipcMain.handle(IPC.skillsList, async () => ({ skills: await listSkills(), dir: skillsDir() }))
 
   ipcMain.handle(IPC.projectOpen, async () => {
     const result = await dialog.showOpenDialog({

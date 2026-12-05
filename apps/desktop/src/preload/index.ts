@@ -82,6 +82,9 @@ const api: PressroomApi = {
   fonts: {
     list: () => ipcRenderer.invoke(IPC.fontsList)
   },
+  skills: {
+    list: () => ipcRenderer.invoke(IPC.skillsList)
+  },
   files: {
     pathForFile: (file) => webUtils.getPathForFile(file)
   }

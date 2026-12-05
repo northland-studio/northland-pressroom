@@ -1,4 +1,5 @@
 import type { CheckResult, PublicationProject } from '@pressroom/publication-schema'
+import type { AgentSkill } from '@pressroom/agent-core'
 import type {
   MemberStatus,
   RagResult,
@@ -138,6 +139,10 @@ export interface PressroomApi {
   fonts: {
     list(): Promise<string[]>
   }
+  skills: {
+    /** 内置 + 用户目录里的外部排版 skill */
+    list(): Promise<{ skills: AgentSkill[]; dir: string }>
+  }
   files: {
     /** 拖拽进来的 File 对象 → 本地路径（Electron 32+ 用 webUtils） */
     pathForFile(file: File): string
@@ -157,6 +162,7 @@ export const IPC = {
   projectImportImagePaths: 'project:import-image-paths',
   projectPasteImage: 'project:paste-image',
   fontsList: 'fonts:list',
+  skillsList: 'skills:list',
   projectUpdated: 'project:updated',
   settingsGetProvider: 'settings:get-provider',
   settingsSetApiKey: 'settings:set-api-key',

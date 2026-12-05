@@ -1,4 +1,4 @@
-import { AgentRuntime, type AgentTimelineEvent } from '@pressroom/agent-core'
+import { AgentRuntime, selectSkills, type AgentTimelineEvent } from '@pressroom/agent-core'
 import { AGENT_TOOLS, type SiteBridge, type ToolContext } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { DeepSeekProvider, type ModelProvider } from '@pressroom/model-provider'
@@ -6,6 +6,7 @@ import type { OperationResult, PublicationProject } from '@pressroom/publication
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import type { AppSettings } from '../shared/settings'
 import { getModelApiKey } from './secure-store'
+import { listSkills } from './skills-store'
 import { inlineLocalImages } from './asset-inline'
 import type { SiteSession } from './site-session'
 
@@ -60,6 +61,7 @@ export class AgentHost {
     this.runtime = new AgentRuntime({
       provider,
       tools: AGENT_TOOLS,
+      skills: selectSkills(await listSkills(), settings.agent.skillIds),
       ctx: this.buildContext(provider, settings),
       onEvent: this.deps.emit
     })

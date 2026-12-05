@@ -24,7 +24,8 @@ import type {
   SourceReference
 } from '@pressroom/publication-schema'
 import { z } from 'zod'
-import type { ToolContext } from './context'
+import { DEFAULT_LAYOUT_HINT, MIN_FONT_SIZE_DIVISOR } from './context'
+import type { LayoutHint, ToolContext } from './context'
 import type { AgentPermission, AgentToolDefinition, AgentToolName } from './registry'
 
 /**
@@ -948,42 +949,69 @@ const ungroupElementsTool = defineTool({
 
 const PLAN_PRESETS: Record<
   z.infer<typeof planItemSchema>['kind'],
-  { type: ElementType; weight: number; style: ElementStyle }
+  {
+    type: ElementType
+    weight: number
+    /** 字号取自 typeScale 的哪一档；图片与分隔线没有字号 */
+    scale: keyof LayoutHint['typeScale'] | null
+    fontWeight?: number
+    lineHeight?: number
+  }
 > = {
-  headline: {
-    type: 'Text',
-    weight: 1.4,
-    style: { fontSize: 64, fontWeight: 700, lineHeight: 1.2 }
-  },
-  subhead: { type: 'Text', weight: 1, style: { fontSize: 40, fontWeight: 600, lineHeight: 1.3 } },
-  body: { type: 'Text', weight: 1.8, style: { fontSize: 28, fontWeight: 400, lineHeight: 1.5 } },
-  caption: {
-    type: 'Caption',
-    weight: 0.6,
-    style: { fontSize: 22, fontWeight: 400, lineHeight: 1.4 }
-  },
-  image: { type: 'Image', weight: 2.4, style: { objectFit: 'cover' } },
-  divider: { type: 'Divider', weight: 0.15, style: {} }
+  headline: { type: 'Text', weight: 1.4, scale: 'headline', fontWeight: 700, lineHeight: 1.2 },
+  subhead: { type: 'Text', weight: 1, scale: 'subhead', fontWeight: 600, lineHeight: 1.3 },
+  body: { type: 'Text', weight: 1.8, scale: 'body', fontWeight: 400, lineHeight: 1.5 },
+  caption: { type: 'Caption', weight: 0.6, scale: 'caption', fontWeight: 400, lineHeight: 1.4 },
+  image: { type: 'Image', weight: 2.4, scale: null },
+  divider: { type: 'Divider', weight: 0.15, scale: null }
+}
+
+/** 画布最小字号：与 layout-engine 的 text_too_small 检查保持一致 */
+function minFontSize(canvasWidth: number): number {
+  return Math.max(8, Math.ceil(canvasWidth / MIN_FONT_SIZE_DIVISOR))
 }
 
 function planStyleOverrides(item: z.infer<typeof planItemSchema>): ElementStyle {
   const style: ElementStyle = {}
-  if (item.fontSize !== undefined) style.fontSize = item.fontSize
   if (item.fontWeight !== undefined) style.fontWeight = item.fontWeight
   if (item.color !== undefined) style.color = item.color
   if (item.textAlign !== undefined) style.textAlign = item.textAlign
   return style
 }
 
+/**
+ * 字号按画布宽度与 skill 阶梯推导；模型显式指定的字号不得低于下限，
+ * 否则 run_programmatic_check 会报 text_too_small。
+ */
+function planStyle(
+  item: z.infer<typeof planItemSchema>,
+  canvasWidth: number,
+  hint: LayoutHint
+): ElementStyle {
+  const preset = PLAN_PRESETS[item.kind]
+  const style: ElementStyle = {}
+  if (preset.scale !== null) {
+    const derived = Math.max(8, Math.round(canvasWidth / hint.typeScale[preset.scale]))
+    style.fontSize =
+      item.fontSize === undefined ? derived : Math.max(item.fontSize, minFontSize(canvasWidth))
+  }
+  if (preset.fontWeight !== undefined) style.fontWeight = preset.fontWeight
+  if (preset.lineHeight !== undefined) style.lineHeight = preset.lineHeight
+  if (item.kind === 'image') style.objectFit = 'cover'
+  return { ...style, ...planStyleOverrides(item) }
+}
+
 const createLayoutPlanTool = defineTool({
   name: 'create_layout_plan',
-  description: '按区域生成结构化版面方案（不修改项目），返回元素规格数组',
+  description:
+    '按区域生成结构化版面方案（不修改项目）：字号按画布宽度自动推导，支持多栏，返回元素规格与填充率',
   permission: 'modify_workspace',
   input: z.object({
     page_id: pageIdSchema,
     regionId: z.string().min(1),
     items: z.array(planItemSchema).min(1),
-    gap: z.number().min(0).optional()
+    gap: z.number().min(0).optional(),
+    columns: z.number().int().min(1).max(4).optional()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
@@ -991,31 +1019,65 @@ const createLayoutPlanTool = defineTool({
     if (!page) return pageFailure(input.page_id)
     const region = findRegion(page, input.regionId)
     if (!region) return failure(`区域 ${input.regionId} 不存在`)
-    const gap = input.gap ?? 16
-    const available = region.height - gap * (input.items.length - 1)
-    const totalWeight = input.items.reduce((sum, item) => sum + PLAN_PRESETS[item.kind].weight, 0)
-    const specs: LayoutSpec[] = []
-    let y = region.y
+
+    const hint = ctx.layout ?? DEFAULT_LAYOUT_HINT
+    const columns = Math.min(4, Math.max(1, input.columns ?? hint.columns))
+    const gap = input.gap ?? Math.max(8, Math.round(region.width * 0.012))
+    const gutter = columns > 1 ? Math.round(region.width * 0.03) : 0
+    const columnWidth = Math.floor((region.width - gutter * (columns - 1)) / columns)
+
+    // 按权重把条目依次填进各栏：填满一栏的高度预算后再换栏
+    const weights = input.items.map((item) => PLAN_PRESETS[item.kind].weight)
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
+    const budgetPerColumn = totalWeight / columns
+    const buckets: number[][] = Array.from({ length: columns }, () => [])
+    let column = 0
     let used = 0
-    for (const item of input.items) {
-      const preset = PLAN_PRESETS[item.kind]
-      const height =
-        available > 0 ? Math.max(16, Math.round((available * preset.weight) / totalWeight)) : 24
-      specs.push({
-        regionId: region.id,
-        type: preset.type,
-        content: item.kind === 'image' ? (item.uri ?? '') : (item.content ?? ''),
-        x: region.x,
-        y,
-        width: region.width,
-        height,
-        style: { ...preset.style, ...planStyleOverrides(item) },
-        sourceRef: item.sourceRefId ?? null
-      })
-      y += height + gap
-      used += height
-    }
-    const totalHeight = used + gap * (input.items.length - 1)
+    input.items.forEach((_, index) => {
+      const weight = weights[index] ?? 0
+      if (column < columns - 1 && used > 0 && used + weight / 2 > budgetPerColumn) {
+        column += 1
+        used = 0
+      }
+      buckets[column]?.push(index)
+      used += weight
+    })
+
+    const specs: LayoutSpec[] = []
+    let tallest = 0
+    buckets.forEach((bucket, columnIndex) => {
+      if (bucket.length === 0) return
+      const x = region.x + columnIndex * (columnWidth + gutter)
+      const available = region.height - gap * (bucket.length - 1)
+      const bucketWeight = bucket.reduce((sum, index) => sum + (weights[index] ?? 0), 0)
+      let y = region.y
+      for (const index of bucket) {
+        const item = input.items[index]
+        if (!item) continue
+        const preset = PLAN_PRESETS[item.kind]
+        const weight = weights[index] ?? 0
+        const height =
+          available > 0 && bucketWeight > 0
+            ? Math.max(16, Math.round((available * weight) / bucketWeight))
+            : 24
+        specs.push({
+          regionId: region.id,
+          type: preset.type,
+          content: item.kind === 'image' ? (item.uri ?? '') : (item.content ?? ''),
+          x,
+          y,
+          width: columnWidth,
+          height,
+          style: planStyle(item, page.canvas.width, hint),
+          sourceRef: item.sourceRefId ?? null
+        })
+        y += height + gap
+      }
+      tallest = Math.max(tallest, y - gap - region.y)
+    })
+
+    const covered = specs.reduce((sum, spec) => sum + spec.width * spec.height, 0)
+    const regionArea = region.width * region.height
     const overflowing = specs.filter((spec) => !inside(region, spec))
     return {
       ok: true,
@@ -1023,8 +1085,10 @@ const createLayoutPlanTool = defineTool({
         pageId: page.id,
         regionId: region.id,
         region: { x: region.x, y: region.y, width: region.width, height: region.height },
+        columns,
         specs,
-        totalHeight,
+        totalHeight: tallest,
+        fillRatio: regionArea > 0 ? Math.min(1, covered / regionArea) : 0,
         overflow: overflowing.length > 0,
         overflowCount: overflowing.length
       }
@@ -1047,7 +1111,15 @@ const applyLayoutPlanTool = defineTool({
     )
     if (missing.length > 0) return failure(`区域不存在：${missing.join('、')}`)
 
-    const overflow = input.specs.filter((spec) => {
+    // 字号下限兜底：模型传入过小的字号时抬到画布最小字号，避免 text_too_small
+    const minSize = minFontSize(page.canvas.width)
+    const specs = input.specs.map((spec) =>
+      spec.style?.fontSize !== undefined && spec.style.fontSize < minSize
+        ? { ...spec, style: { ...spec.style, fontSize: minSize } }
+        : spec
+    )
+
+    const overflow = specs.filter((spec) => {
       const region = regions.get(spec.regionId)
       return region !== undefined && !inside(region, spec)
     })
@@ -1069,7 +1141,7 @@ const applyLayoutPlanTool = defineTool({
     }
 
     const created: string[] = []
-    for (const spec of input.specs) {
+    for (const spec of specs) {
       const current = ctx.getProject()
       const currentPage = getPage(current, page.id)
       if (!currentPage) return { ...pageFailure(page.id), created }

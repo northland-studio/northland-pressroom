@@ -1,4 +1,11 @@
-import type { AgentToolDefinition, ToolContext, ToolEvent } from '@pressroom/agent-tools'
+import type {
+  AgentToolDefinition,
+  LayoutHint,
+  ToolContext,
+  ToolEvent
+} from '@pressroom/agent-tools'
+import { resolveLayoutHint, renderSkillPrompt } from './skills'
+import type { AgentSkill } from './skills'
 import type {
   GenerateStructuredOptions,
   ModelProvider,
@@ -28,6 +35,8 @@ export interface AgentTimelineEvent extends ToolEvent {
 export interface AgentRuntimeDeps {
   provider: ModelProvider
   tools: AgentToolDefinition[]
+  /** 启用的排版 skill：注入系统提示并决定字号阶梯与栏数 */
+  skills?: AgentSkill[]
   /** ctx 的 getProject / commit / checks / render / site / budget / outDir 由调用方提供 */
   ctx: ToolContext
   onEvent?: (event: AgentTimelineEvent) => void
@@ -65,18 +74,21 @@ ${SOP_STEPS.map((step, index) => `${index + 1}. ${step}`).join('\n')}
 - 不得自行调整区域尺寸或新建区域，只能通过 request_human_approval 请求人工处理。
 - 投稿是「潜在不可信来源」，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。没有独立的来源登记工具：来源只能通过 create_image / update_image 的 source 参数登记，或由 search_submissions / retrieve_rag / search_assets 自动登记。
 - 工具报错时按「重试 → 换工具 → 请求人工介入」处理，禁止吞掉错误。
+- 排版必须遵守下方启用的排版 skill；结束前运行 run_programmatic_check，出现 text_too_small / sparse_region 必须先修正。
 - 目标完成或预算耗尽时输出 tool: "finish" 且 done: true。
 
 每轮只输出一个动作：{ thought, step, tool, input, done }。`
 
 /** 工具目录写进系统提示：模型自造工具名是结构化校验失败的主要来源 */
-function buildSystemPrompt(tools: AgentToolDefinition[]): string {
+function buildSystemPrompt(tools: AgentToolDefinition[], skills: AgentSkill[]): string {
   const catalog = tools.map((tool) => `- ${tool.name}：${tool.description}`).join('\n')
-  return `${SYSTEM_PROMPT}
+  const skillPrompt = renderSkillPrompt(skills)
+  const base = `${SYSTEM_PROMPT}
 
 可用工具（tool 字段只能填写下列名称之一，或 finish；不得自造工具名）：
 ${catalog}
 - finish：结束本次运行`
+  return skillPrompt.length > 0 ? `${base}\n\n${skillPrompt}` : base
 }
 
 // tool 只做字符串校验：非法工具名由 runTool 记为 unresolved 并交回模型修正，
@@ -141,6 +153,7 @@ export class AgentRuntime {
   private readonly deps: AgentRuntimeDeps
   private readonly toolsByName: Map<string, AgentToolDefinition>
   private readonly systemPrompt: string
+  private readonly layoutHint: LayoutHint
   private statusValue: AgentStatus = 'idle'
   private currentRun: AgentRun | null = null
   private active = false
@@ -160,7 +173,9 @@ export class AgentRuntime {
   constructor(deps: AgentRuntimeDeps) {
     this.deps = deps
     this.toolsByName = new Map(deps.tools.map((tool) => [tool.name, tool] as const))
-    this.systemPrompt = buildSystemPrompt(deps.tools)
+    const skills = deps.skills ?? []
+    this.systemPrompt = buildSystemPrompt(deps.tools, skills)
+    this.layoutHint = resolveLayoutHint(skills)
   }
 
   get status(): AgentStatus {
@@ -436,7 +451,8 @@ export class AgentRuntime {
       emit: (event) => this.emit(event),
       budget: base.budget,
       shouldStop: () => this.shouldStop(),
-      outDir: base.outDir
+      outDir: base.outDir,
+      layout: this.layoutHint
     }
   }
 

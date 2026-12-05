@@ -4,11 +4,12 @@ import type { SiteSessionInfo } from '../../../shared/ipc'
 import type { AppSettings } from '../../../shared/settings'
 import { useWorkbench } from '../store/workbench'
 
-type TabId = 'model' | 'agent' | 'ui' | 'account'
+type TabId = 'model' | 'agent' | 'skill' | 'ui' | 'account'
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'model', label: '模型' },
   { id: 'agent', label: 'Agent' },
+  { id: 'skill', label: '排版 Skill' },
   { id: 'ui', label: '界面' },
   { id: 'account', label: '玄剑账号' }
 ]
@@ -35,6 +36,9 @@ export default function SettingsDialog(): JSX.Element | null {
   const loginSite = useWorkbench((s) => s.loginSite)
   const logoutSite = useWorkbench((s) => s.logoutSite)
   const refreshSiteUser = useWorkbench((s) => s.refreshSiteUser)
+  const skills = useWorkbench((s) => s.skills)
+  const skillsDir = useWorkbench((s) => s.skillsDir)
+  const loadSkills = useWorkbench((s) => s.loadSkills)
 
   const [tab, setTab] = useState<TabId>('model')
   const [draft, setDraft] = useState<AppSettings>(settings)
@@ -48,7 +52,8 @@ export default function SettingsDialog(): JSX.Element | null {
     if (!open) return
     void loadProviderConfig()
     void refreshSiteUser()
-  }, [open, loadProviderConfig, refreshSiteUser])
+    void loadSkills()
+  }, [open, loadProviderConfig, refreshSiteUser, loadSkills])
 
   useEffect(() => {
     if (!open || tab !== 'account') return
@@ -288,6 +293,51 @@ export default function SettingsDialog(): JSX.Element | null {
                 />
               </div>
               <div className="empty settings-hint">预算在 Agent 下一次启动时生效。</div>
+            </>
+          )}
+
+          {tab === 'skill' && (
+            <>
+              {skills.map((skill) => {
+                const checked = draft.agent.skillIds.includes(skill.id)
+                return (
+                  <div key={skill.id} className="skill-card">
+                    <label className="settings-check">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) => {
+                          const next = event.target.checked
+                            ? [...draft.agent.skillIds, skill.id]
+                            : draft.agent.skillIds.filter((id) => id !== skill.id)
+                          setDraft({ ...draft, agent: { ...draft.agent, skillIds: next } })
+                        }}
+                      />
+                      <span>
+                        {skill.name}
+                        <span className="badge">
+                          {skill.source === 'external' ? '外部' : '内置'}
+                        </span>
+                        {skill.columns !== undefined && (
+                          <span className="badge warn">{skill.columns} 栏</span>
+                        )}
+                      </span>
+                    </label>
+                    <div className="skill-desc">{skill.description}</div>
+                    <pre className="skill-instructions">{skill.instructions}</pre>
+                  </div>
+                )
+              })}
+              {skills.length === 0 && <div className="empty">没有可用的排版 skill</div>}
+              <div className="empty settings-hint">
+                外部 skill 目录：{skillsDir || '（未创建）'}
+                <br />
+                在该目录放 .md 文件即可扩展：frontmatter 写 id / name / description / columns /
+                typeScale，正文写版式规范。
+                <button className="btn btn-ghost" onClick={() => void loadSkills()}>
+                  重新读取
+                </button>
+              </div>
             </>
           )}
 

@@ -23,7 +23,9 @@ import {
   checkMissingMetadata,
   checkOverflow,
   checkRegionBoundary,
+  checkSparseRegion,
   checkTextOverflow,
+  checkTextTooSmall,
   runProgrammaticChecks
 } from './checks'
 
@@ -39,7 +41,9 @@ const ALL_KINDS = [
   'missing_metadata',
   'overflow',
   'region_boundary',
-  'text_overflow'
+  'sparse_region',
+  'text_overflow',
+  'text_too_small'
 ]
 
 function region(overrides: Partial<PublicationRegion> = {}): PublicationRegion {
@@ -189,12 +193,13 @@ describe('layout-engine programmatic checks', () => {
     const project = build(
       [region()],
       [
-        element(),
+        // 字号不小于画布最小字号，且元素覆盖面积超过工作区的 25%
+        element({ width: 760, height: 200, style: { fontSize: 48 } }),
         element({
           id: 'el_img',
           type: 'Image',
           x: 300,
-          y: 10,
+          y: 210,
           width: 200,
           height: 200,
           content: 'https://example.com/cover.png'
@@ -203,14 +208,48 @@ describe('layout-engine programmatic checks', () => {
           id: 'el_page',
           type: 'PageNumber',
           x: 10,
-          y: 300,
+          y: 420,
           width: 100,
           height: 40,
-          content: '12'
+          content: '12',
+          style: { fontSize: 48 }
         })
       ]
     )
     expect(runProgrammaticChecks(project)).toEqual([])
+  })
+
+  it('text_too_small：字号低于画布最小字号', () => {
+    const project = build(
+      [region()],
+      [
+        element({ id: 'el_small', style: { fontSize: 20 } }),
+        element({ id: 'el_ok', x: 10, y: 300, style: { fontSize: 48 } }),
+        element({ id: 'el_img', type: 'Image', x: 300, y: 300, content: 'https://a.com/b.png' })
+      ]
+    )
+    const results = checkTextTooSmall(project)
+    expect(elementIdsOf(results)).toEqual(['el_small'])
+    expect(results[0]?.severity).toBe('warning')
+    expect(results[0]?.message).toContain('最小字号')
+  })
+
+  it('sparse_region：Agent 工作区填充率过低', () => {
+    const sparse = build([region()], [element({ width: 200, height: 40, style: { fontSize: 48 } })])
+    const results = checkSparseRegion(sparse)
+    expect(results).toHaveLength(1)
+    expect(results[0]?.kind).toBe('sparse_region')
+    expect(results[0]?.severity).toBe('warning')
+    expect(results[0]?.regionIds).toEqual(['reg_1'])
+
+    const filled = build(
+      [region()],
+      [element({ width: 760, height: 300, style: { fontSize: 48 } })]
+    )
+    expect(checkSparseRegion(filled)).toEqual([])
+
+    // 完全空白的区域由 empty_required_region 负责，不重复报告
+    expect(checkSparseRegion(build([region()], []))).toEqual([])
   })
 
   it('bounds：元素超出画布', () => {
@@ -448,7 +487,7 @@ describe('layout-engine programmatic checks', () => {
     expect(results.every((result) => result.severity === 'error')).toBe(true)
   })
 
-  it('问题工程触发全部 12 类检查', () => {
+  it('问题工程触发全部 14 类检查', () => {
     const kinds = runProgrammaticChecks(brokenProject()).map((check) => check.kind)
     expect([...new Set(kinds)]).toEqual(ALL_KINDS)
   })
@@ -469,8 +508,15 @@ describe('layout-engine programmatic checks', () => {
 
     const results = runProgrammaticChecks(project)
     const byPage = (pageId: string) => results.filter((check) => check.pageId === pageId)
-    expect(byPage('page_1').map((check) => check.kind)).toEqual(['bounds', 'empty_required_region'])
-    expect(byPage(secondId).map((check) => check.kind)).toEqual(['invalid_page_number'])
+    expect(byPage('page_1').map((check) => check.kind)).toEqual([
+      'bounds',
+      'empty_required_region',
+      'text_too_small'
+    ])
+    expect(byPage(secondId).map((check) => check.kind)).toEqual([
+      'invalid_page_number',
+      'text_too_small'
+    ])
     expect(results.every((check) => typeof check.pageId === 'string')).toBe(true)
   })
 

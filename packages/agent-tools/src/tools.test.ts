@@ -288,6 +288,69 @@ describe('agent tools', () => {
     expect(firstElement(project).sourceRef).toBe(project.sourceRefs[0]?.id)
   })
 
+  it('create_layout_plan 按画布推导字号、支持多栏并返回填充率', async () => {
+    const harness = createHarness()
+    const canvasWidth = pageOf(harness.getProject()).canvas.width
+    const minimum = Math.ceil(canvasWidth / 80)
+
+    const result = (await toolOf('create_layout_plan').execute(
+      {
+        regionId: 'r_agent',
+        columns: 2,
+        items: [
+          { kind: 'headline', content: '头条' },
+          { kind: 'body', content: '正文一' },
+          { kind: 'body', content: '正文二' },
+          { kind: 'caption', content: '图注' }
+        ]
+      },
+      harness.ctx
+    )) as {
+      ok: boolean
+      plan: {
+        columns: number
+        fillRatio: number
+        specs: Array<{ x: number; width: number; style: { fontSize?: number } }>
+      }
+    }
+
+    expect(result.ok).toBe(true)
+    expect(result.plan.columns).toBe(2)
+    expect(new Set(result.plan.specs.map((spec) => spec.x)).size).toBe(2)
+    expect(result.plan.fillRatio).toBeGreaterThan(0.5)
+    for (const spec of result.plan.specs) {
+      if (spec.style.fontSize !== undefined) {
+        expect(spec.style.fontSize).toBeGreaterThanOrEqual(minimum)
+      }
+    }
+  })
+
+  it('apply_layout_plan 把过小的字号抬到画布最小字号', async () => {
+    const harness = createHarness()
+    const canvasWidth = pageOf(harness.getProject()).canvas.width
+
+    const result = await toolOf('apply_layout_plan').execute(
+      {
+        specs: [
+          {
+            regionId: 'r_agent',
+            type: 'Text',
+            content: '标题',
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 100,
+            style: { fontSize: 12 }
+          }
+        ]
+      },
+      harness.ctx
+    )
+
+    expect(result).toMatchObject({ ok: true })
+    expect(firstElement(harness.getProject()).style.fontSize).toBe(Math.ceil(canvasWidth / 80))
+  })
+
   it('apply_layout_plan 溢出时只能请求人工批准，不得修改区域', async () => {
     const harness = createHarness()
     const result = await toolOf('apply_layout_plan').execute(

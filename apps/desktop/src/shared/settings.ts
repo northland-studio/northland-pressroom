@@ -16,6 +16,8 @@ export interface AppSettings {
     tokenBudget: number
     visionBudget: number
     retryLimit: number
+    /** 启用的排版 skill id（内置或用户目录里的外部 skill） */
+    skillIds: string[]
   }
   ui: {
     theme: 'dark' | 'light'
@@ -35,7 +37,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxIterations: 5,
     tokenBudget: 400_000,
     visionBudget: 5,
-    retryLimit: 2
+    retryLimit: 2,
+    skillIds: ['newspaper']
   },
   ui: {
     theme: 'dark'
@@ -50,6 +53,19 @@ function number(value: unknown, fallback: number, min: number, max: number): num
 
 function text(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback
+}
+
+/** skill id 列表：去重、去掉空串；非法输入回退到默认 */
+function skillIds(value: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(value)) return fallback
+  const ids = [
+    ...new Set(
+      value
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  ]
+  return ids.length > 0 ? ids : fallback
 }
 
 /** 与默认值深度合并并做基本校验，非法值一律回退到默认 */
@@ -91,7 +107,8 @@ export function mergeSettings(partial: unknown): AppSettings {
         10_000_000
       ),
       visionBudget: number(agent['visionBudget'], DEFAULT_SETTINGS.agent.visionBudget, 0, 50),
-      retryLimit: number(agent['retryLimit'], DEFAULT_SETTINGS.agent.retryLimit, 0, 10)
+      retryLimit: number(agent['retryLimit'], DEFAULT_SETTINGS.agent.retryLimit, 0, 10),
+      skillIds: skillIds(agent['skillIds'], DEFAULT_SETTINGS.agent.skillIds)
     },
     ui: {
       theme: theme === 'light' || theme === 'dark' ? theme : DEFAULT_SETTINGS.ui.theme
