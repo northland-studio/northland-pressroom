@@ -35,10 +35,21 @@ interface PlaywrightModule {
 
 const PLAYWRIGHT_SPECIFIER = 'playwright'
 
+let playwrightSpecifier: string = PLAYWRIGHT_SPECIFIER
+
+/**
+ * 指定 playwright 模块位置（file:// URL 或说明符）。
+ *
+ * 打包后 node_modules 不在 asar 里，主进程在启动时注入随安装包携带的绝对路径。
+ */
+export function setPlaywrightModulePath(specifier: string): void {
+  playwrightSpecifier = specifier
+}
+
 async function loadPlaywright(): Promise<PlaywrightModule> {
-  let mod: PlaywrightModule
+  let raw: unknown
   try {
-    mod = (await import(PLAYWRIGHT_SPECIFIER)) as unknown as PlaywrightModule
+    raw = await import(playwrightSpecifier)
   } catch (cause) {
     throw new Error(
       '无法加载 playwright，真实渲染前请先安装：' +
@@ -46,10 +57,13 @@ async function loadPlaywright(): Promise<PlaywrightModule> {
       { cause }
     )
   }
-  if (!mod.chromium) {
+  // CJS 包经动态 import 会包一层 default
+  const mod = raw as { chromium?: PlaywrightModule['chromium']; default?: PlaywrightModule }
+  const resolved = mod.chromium ? (mod as PlaywrightModule) : mod.default
+  if (!resolved?.chromium) {
     throw new Error('playwright 模块中没有 chromium，无法渲染')
   }
-  return mod
+  return resolved
 }
 
 function resolveFileName(fileName: string | undefined, format: RenderFormat): string {

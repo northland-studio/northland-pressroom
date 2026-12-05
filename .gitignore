@@ -23,6 +23,8 @@ golden-renders/actual/
 playwright-report/
 test-results/
 .playwright/
+# 打包时由 scripts/prepare-runtime.mjs 生成的渲染运行时
+apps/desktop/build/runtime/
 
 # 编辑器
 .vscode/*

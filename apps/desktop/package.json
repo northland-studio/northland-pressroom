@@ -9,7 +9,7 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "package": "electron-vite build && electron-builder --dir",
-    "package:installer": "electron-vite build && electron-builder --win nsis"
+    "package:installer": "electron-vite build && node scripts/prepare-runtime.mjs && electron-builder --win nsis"
   },
   "dependencies": {
     "@pressroom/agent-core": "workspace:*",
@@ -22,6 +22,7 @@
     "@pressroom/shared": "workspace:*",
     "@pressroom/site-xuanjian": "workspace:*",
     "lucide-react": "^0.468.0",
+    "playwright": "^1.49.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zod": "^3.24.1",

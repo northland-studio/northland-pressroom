@@ -9,8 +9,16 @@ directories:
 files:
   - out/**/*
   - package.json
+  # playwright 随 extraResources 携带，不进 asar
+  - '!node_modules/**/*'
 
 asar: true
+
+extraResources:
+  - from: build/runtime/node_modules
+    to: runtime/node_modules
+  - from: build/runtime/browsers
+    to: runtime/browsers
 
 win:
   target:

@@ -1,11 +1,25 @@
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, Menu, screen, shell } from 'electron'
+import { setPlaywrightModulePath } from '@pressroom/render-engine'
 import { IPC } from '../shared/ipc'
 import { registerIpcHandlers } from './ipc'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * 打包后 playwright 与 Chromium 随 extraResources 携带：
+ * 必须在任何渲染发生前把运行时指向 resources/runtime。
+ */
+function configurePackagedRuntime(): void {
+  if (!app.isPackaged) return
+  const runtime = join(process.resourcesPath, 'runtime')
+  const browsers = join(runtime, 'browsers')
+  const playwrightEntry = join(runtime, 'node_modules', 'playwright', 'index.js')
+  if (existsSync(browsers)) process.env['PLAYWRIGHT_BROWSERS_PATH'] = browsers
+  if (existsSync(playwrightEntry)) setPlaywrightModulePath(pathToFileURL(playwrightEntry).href)
+}
 
 function resolvePreload(): string {
   const candidates = ['../preload/index.mjs', '../preload/index.js', '../preload/index.cjs']
@@ -153,6 +167,7 @@ function registerWindowHandlers(): void {
 app.whenReady().then(() => {
   // 自绘菜单栏，不使用系统默认菜单
   Menu.setApplicationMenu(null)
+  configurePackagedRuntime()
   registerIpcHandlers()
   registerWindowHandlers()
   createWindow()

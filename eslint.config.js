@@ -10,7 +10,9 @@ export default tseslint.config(
       '**/out/**',
       '**/release/**',
       '**/coverage/**',
-      '**/.vite/**'
+      '**/.vite/**',
+      // 打包时生成的渲染运行时（playwright 与 Chromium）
+      'apps/desktop/build/runtime/**'
     ]
   },
   js.configs.recommended,
