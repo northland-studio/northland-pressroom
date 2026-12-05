@@ -38,6 +38,15 @@ pnpm test         # Vitest 单元测试
 pnpm build        # 各包构建
 ```
 
+## xuanjian.top 配置（仅 `xuanjian-version`）
+
+- 认证：OAuth 2.0 公共客户端 + PKCE（S256），不复制站点用户体系，权限继承站点。
+- `client_id`：`northland-pressroom`（已在生产注册，公共客户端无 secret）
+- 回调地址：`pressroom://oauth/callback`、`http://127.0.0.1:17666/oauth/callback`
+- scope：`read:user` `read:member` `submissions:read` `rag:read` `assets:read` `assets:write` `publication:read` `publication:write`
+- 令牌存系统凭据管理器，不写明文配置文件。
+- 站点侧需要新增/调整的内容见 [docs/xuanjian-integration.md](docs/xuanjian-integration.md)。
+
 ## Agent 配置
 
 - 模型通过 `ModelProvider` 抽象接入，第一版为 `DeepSeekProvider`（文本/结构化 + `deepseek-flash` 视觉）。
