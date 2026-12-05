@@ -19,6 +19,7 @@ import {
   type RegionType
 } from '@pressroom/publication-schema'
 import { createId } from '@pressroom/shared'
+import type { SiteUser, Submission } from '@pressroom/site-xuanjian'
 import type { AgentTimelineEvent } from '../../../shared/ipc'
 
 export type LeftTab = 'assets' | 'submissions' | 'images' | 'templates' | 'sources'
@@ -46,6 +47,9 @@ interface WorkbenchState {
   agentEvents: AgentTimelineEvent[]
   toast: string | null
   regionDraftType: RegionType
+  siteUser: SiteUser | null
+  submissions: Submission[]
+  siteBusy: boolean
 
   setTheme: (theme: Theme) => void
   toggleTheme: () => void
@@ -56,6 +60,12 @@ interface WorkbenchState {
   setRegionDraftType: (type: RegionType) => void
   showToast: (message: string) => void
   pushAgentEvent: (event: AgentTimelineEvent) => void
+
+  refreshSiteUser: () => Promise<void>
+  loginSite: () => Promise<void>
+  logoutSite: () => Promise<void>
+  loadSubmissions: (keyword?: string) => Promise<void>
+  runChecks: () => Promise<void>
 
   apply: (result: OperationResult) => boolean
   newProject: () => Promise<void>
@@ -93,6 +103,9 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   agentEvents: [],
   toast: null,
   regionDraftType: 'agent_workspace',
+  siteUser: null,
+  submissions: [],
+  siteBusy: false,
 
   setTheme: (theme) => {
     document.documentElement.dataset['theme'] = theme
@@ -112,6 +125,61 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   pushAgentEvent: (event) => set({ agentEvents: [...get().agentEvents, event] }),
+
+  refreshSiteUser: async () => {
+    try {
+      set({ siteUser: await window.pressroom.site.getUser() })
+    } catch {
+      set({ siteUser: null })
+    }
+  },
+
+  loginSite: async () => {
+    set({ siteBusy: true })
+    try {
+      const user = await window.pressroom.site.login()
+      set({ siteUser: user })
+      get().showToast(`已登录：${user.nickname}`)
+    } catch (error) {
+      get().showToast((error as Error).message)
+    } finally {
+      set({ siteBusy: false })
+    }
+  },
+
+  logoutSite: async () => {
+    await window.pressroom.site.logout()
+    set({ siteUser: null, submissions: [] })
+  },
+
+  runChecks: async () => {
+    const { project } = get()
+    if (!project) return
+    try {
+      const checks = await window.pressroom.checks.runProgrammatic(project)
+      set({ project: { ...project, checks }, dirty: true })
+      get().showToast(`程序化检查完成：${checks.length} 条`)
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  loadSubmissions: async (keyword) => {
+    set({ siteBusy: true })
+    try {
+      const page = await window.pressroom.site.searchSubmissions({
+        q: keyword,
+        status: 'submitted',
+        limit: 20,
+        sort: 'latest'
+      })
+      set({ submissions: page.items })
+    } catch (error) {
+      get().showToast((error as Error).message)
+    } finally {
+      set({ siteBusy: false })
+    }
+  },
 
   apply: (result) => {
     if (!result.changed) {

@@ -15,5 +15,8 @@
   "dependencies": {
     "@pressroom/publication-schema": "workspace:*",
     "@pressroom/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
   }
 }

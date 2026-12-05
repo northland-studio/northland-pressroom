@@ -13,6 +13,19 @@ export default function TopBar(): JSX.Element {
   const toggleTheme = useWorkbench((s) => s.toggleTheme)
   const showToast = useWorkbench((s) => s.showToast)
 
+  const exportFile = async (format: 'png' | 'pdf'): Promise<void> => {
+    if (!project) return
+    try {
+      const result =
+        format === 'png'
+          ? await window.pressroom.project.exportPng(project)
+          : await window.pressroom.project.exportPdf(project)
+      if (result) showToast(`已导出 ${result.filePath}`)
+    } catch (error) {
+      showToast((error as Error).message)
+    }
+  }
+
   return (
     <header className="topbar">
       <div className="brand">
@@ -51,6 +64,22 @@ export default function TopBar(): JSX.Element {
         重做
       </button>
       <div className="divider" />
+      <button
+        className="btn btn-ghost"
+        disabled={!project}
+        onClick={() => void exportFile('png')}
+        title="导出 PNG"
+      >
+        PNG
+      </button>
+      <button
+        className="btn btn-ghost"
+        disabled={!project}
+        onClick={() => void exportFile('pdf')}
+        title="导出 PDF"
+      >
+        PDF
+      </button>
       <button
         className="btn btn-accent"
         disabled={!project}

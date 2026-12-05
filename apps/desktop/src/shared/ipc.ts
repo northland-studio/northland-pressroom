@@ -1,4 +1,5 @@
 import type { CheckResult, PublicationProject } from '@pressroom/publication-schema'
+import type { RagResult, SiteUser, SubmissionPage, SubmissionQuery } from '@pressroom/site-xuanjian'
 
 export interface ProviderConfig {
   provider: string
@@ -39,6 +40,9 @@ export interface PressroomApi {
     save(project: PublicationProject, filePath?: string): Promise<ProjectFile>
     exportPng(project: PublicationProject): Promise<{ filePath: string } | null>
     exportPdf(project: PublicationProject): Promise<{ filePath: string } | null>
+    previewHtml(
+      project: PublicationProject
+    ): Promise<{ html: string; width: number; height: number }>
   }
   settings: {
     getProviderConfig(): Promise<ProviderConfig>
@@ -56,6 +60,19 @@ export interface PressroomApi {
   checks: {
     runProgrammatic(project: PublicationProject): Promise<CheckResult[]>
   }
+  site: {
+    isLoggedIn(): Promise<boolean>
+    login(): Promise<SiteUser>
+    logout(): Promise<void>
+    getUser(): Promise<SiteUser | null>
+    searchSubmissions(query: SubmissionQuery): Promise<SubmissionPage>
+    retrieveRag(query: string, topK?: number): Promise<RagResult[]>
+    uploadFile(filePath: string, filename: string): Promise<{ url: string }>
+    publish(input: { title: string; content: string; tags?: string; images: string[] }): Promise<{
+      postId: number
+    }>
+    unpublish(postId: number): Promise<void>
+  }
 }
 
 export const IPC = {
@@ -65,6 +82,7 @@ export const IPC = {
   projectSave: 'project:save',
   projectExportPng: 'project:export-png',
   projectExportPdf: 'project:export-pdf',
+  projectPreviewHtml: 'project:preview-html',
   settingsGetProvider: 'settings:get-provider',
   settingsSetApiKey: 'settings:set-api-key',
   settingsClearApiKey: 'settings:clear-api-key',
@@ -74,5 +92,14 @@ export const IPC = {
   agentStop: 'agent:stop',
   agentApprove: 'agent:approve',
   agentEvent: 'agent:event',
-  checksRunProgrammatic: 'checks:run-programmatic'
+  checksRunProgrammatic: 'checks:run-programmatic',
+  siteIsLoggedIn: 'site:is-logged-in',
+  siteLogin: 'site:login',
+  siteLogout: 'site:logout',
+  siteGetUser: 'site:get-user',
+  siteSearchSubmissions: 'site:search-submissions',
+  siteRetrieveRag: 'site:retrieve-rag',
+  siteUploadFile: 'site:upload-file',
+  sitePublish: 'site:publish',
+  siteUnpublish: 'site:unpublish'
 } as const

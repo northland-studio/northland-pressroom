@@ -9,6 +9,15 @@ interface SecretFile {
   version: 1
   /** base64(safeStorage.encryptString(明文)) */
   modelApiKey?: string
+  /** base64(safeStorage.encryptString(JSON)) */
+  oauthTokens?: string
+}
+
+export interface StoredTokens {
+  accessToken: string
+  refreshToken?: string
+  expiresAt: number
+  scope: string
 }
 
 function secretsPath(): string {
@@ -59,4 +68,31 @@ export async function clearModelApiKey(): Promise<void> {
 export async function hasModelApiKey(): Promise<boolean> {
   const secrets = await readSecrets()
   return Boolean(secrets.modelApiKey)
+}
+
+/** OAuth 令牌同样只存系统凭据管理器加密后的密文，禁止明文落盘 */
+export async function setOAuthTokens(tokens: StoredTokens): Promise<void> {
+  assertEncryptionAvailable()
+  const secrets = await readSecrets()
+  secrets.oauthTokens = safeStorage.encryptString(JSON.stringify(tokens)).toString('base64')
+  await writeSecrets(secrets)
+}
+
+export async function getOAuthTokens(): Promise<StoredTokens | null> {
+  const secrets = await readSecrets()
+  if (!secrets.oauthTokens) return null
+  assertEncryptionAvailable()
+  try {
+    return JSON.parse(
+      safeStorage.decryptString(Buffer.from(secrets.oauthTokens, 'base64'))
+    ) as StoredTokens
+  } catch {
+    return null
+  }
+}
+
+export async function clearOAuthTokens(): Promise<void> {
+  const secrets = await readSecrets()
+  delete secrets.oauthTokens
+  await writeSecrets(secrets)
 }

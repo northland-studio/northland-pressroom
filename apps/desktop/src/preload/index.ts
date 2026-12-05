@@ -8,7 +8,8 @@ const api: PressroomApi = {
     openPath: (filePath) => ipcRenderer.invoke(IPC.projectOpenPath, filePath),
     save: (project, filePath) => ipcRenderer.invoke(IPC.projectSave, project, filePath),
     exportPng: (project) => ipcRenderer.invoke(IPC.projectExportPng, project),
-    exportPdf: (project) => ipcRenderer.invoke(IPC.projectExportPdf, project)
+    exportPdf: (project) => ipcRenderer.invoke(IPC.projectExportPdf, project),
+    previewHtml: (project) => ipcRenderer.invoke(IPC.projectPreviewHtml, project)
   },
   settings: {
     getProviderConfig: () => ipcRenderer.invoke(IPC.settingsGetProvider),
@@ -31,6 +32,17 @@ const api: PressroomApi = {
   },
   checks: {
     runProgrammatic: (project) => ipcRenderer.invoke(IPC.checksRunProgrammatic, project)
+  },
+  site: {
+    isLoggedIn: () => ipcRenderer.invoke(IPC.siteIsLoggedIn),
+    login: () => ipcRenderer.invoke(IPC.siteLogin),
+    logout: () => ipcRenderer.invoke(IPC.siteLogout),
+    getUser: () => ipcRenderer.invoke(IPC.siteGetUser),
+    searchSubmissions: (query) => ipcRenderer.invoke(IPC.siteSearchSubmissions, query),
+    retrieveRag: (query, topK) => ipcRenderer.invoke(IPC.siteRetrieveRag, query, topK),
+    uploadFile: (filePath, filename) => ipcRenderer.invoke(IPC.siteUploadFile, filePath, filename),
+    publish: (input) => ipcRenderer.invoke(IPC.sitePublish, input),
+    unpublish: (postId) => ipcRenderer.invoke(IPC.siteUnpublish, postId)
   }
 }
 

@@ -1,8 +1,14 @@
+import { readFile } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
+import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
+import type { SubmissionQuery } from '@pressroom/site-xuanjian'
 import { IPC, type ProviderConfig } from '../shared/ipc'
 import { loadProjectFile, saveProjectFile } from './project-store'
 import { clearModelApiKey, hasModelApiKey, setModelApiKey } from './secure-store'
+import { SiteSession } from './site-session'
 
 const DEFAULT_PROVIDER: Omit<ProviderConfig, 'hasApiKey'> = {
   provider: 'deepseek',
@@ -82,15 +88,77 @@ export function registerIpcHandlers(): void {
     await clearModelApiKey()
   })
 
-  // 以下能力在后续 Phase 实现（Agent Runtime / Render / Checks / Export）
-  ipcMain.handle(IPC.projectExportPng, notImplemented(IPC.projectExportPng))
-  ipcMain.handle(IPC.projectExportPdf, notImplemented(IPC.projectExportPdf))
+  const site = new SiteSession()
+
+  ipcMain.handle(IPC.siteIsLoggedIn, async () => site.isLoggedIn())
+  ipcMain.handle(IPC.siteLogin, async () => site.login())
+  ipcMain.handle(IPC.siteLogout, async () => site.logout())
+  ipcMain.handle(IPC.siteGetUser, async () => site.getUser())
+  ipcMain.handle(IPC.siteSearchSubmissions, async (_event, query: SubmissionQuery) =>
+    site.searchSubmissions(query ?? {})
+  )
+  ipcMain.handle(IPC.siteRetrieveRag, async (_event, query: string, topK?: number) =>
+    site.retrieveRag(query, topK)
+  )
+  ipcMain.handle(IPC.siteUploadFile, async (_event, filePath: string, filename?: string) => {
+    const content = await readFile(filePath)
+    const url = await site.uploadFile(
+      filePath,
+      filename ?? basename(filePath),
+      new Uint8Array(content)
+    )
+    return { url }
+  })
+  ipcMain.handle(
+    IPC.sitePublish,
+    async (_event, input: { title: string; content: string; tags?: string; images: string[] }) =>
+      site.publish(input)
+  )
+  ipcMain.handle(IPC.siteUnpublish, async (_event, postId: number) => site.unpublish(postId))
+
+  // ---------------------------------------------------------------- 渲染与检查
+
+  ipcMain.handle(IPC.projectPreviewHtml, async (_event, project: PublicationProject) => {
+    const document = buildRenderedDocument(project)
+    return { html: document.html, width: document.width, height: document.height }
+  })
+
+  const exportProject = async (
+    project: PublicationProject,
+    format: 'png' | 'pdf'
+  ): Promise<{ filePath: string } | null> => {
+    const result = await dialog.showSaveDialog({
+      title: format === 'png' ? '导出 PNG' : '导出 PDF',
+      defaultPath: `${project.issue ?? project.title}.${format}`,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }]
+    })
+    if (result.canceled || !result.filePath) return null
+    const rendered = await renderProject({
+      project,
+      format,
+      outDir: dirname(result.filePath),
+      fileName: basename(result.filePath)
+    })
+    return { filePath: rendered.filePath }
+  }
+
+  ipcMain.handle(IPC.projectExportPng, async (_event, project: PublicationProject) =>
+    exportProject(project, 'png')
+  )
+  ipcMain.handle(IPC.projectExportPdf, async (_event, project: PublicationProject) =>
+    exportProject(project, 'pdf')
+  )
+
+  ipcMain.handle(IPC.checksRunProgrammatic, async (_event, project: PublicationProject) =>
+    runProgrammaticChecks(project)
+  )
+
+  // 以下能力在后续 Phase 实现（Agent Runtime）
   ipcMain.handle(IPC.agentStart, notImplemented(IPC.agentStart))
   ipcMain.handle(IPC.agentPause, notImplemented(IPC.agentPause))
   ipcMain.handle(IPC.agentResume, notImplemented(IPC.agentResume))
   ipcMain.handle(IPC.agentStop, notImplemented(IPC.agentStop))
   ipcMain.handle(IPC.agentApprove, notImplemented(IPC.agentApprove))
-  ipcMain.handle(IPC.checksRunProgrammatic, notImplemented(IPC.checksRunProgrammatic))
 
   void emitToRenderer
 }

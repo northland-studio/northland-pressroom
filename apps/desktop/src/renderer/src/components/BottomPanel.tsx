@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type { RegionType } from '@pressroom/publication-schema'
 import { useWorkbench, type BottomTab } from '../store/workbench'
 
@@ -25,6 +26,26 @@ export default function BottomPanel(): JSX.Element {
   const updateElementContent = useWorkbench((s) => s.updateElementContent)
   const moveElementTo = useWorkbench((s) => s.moveElementTo)
   const resizeElementTo = useWorkbench((s) => s.resizeElementTo)
+  const runChecks = useWorkbench((s) => s.runChecks)
+  const [preview, setPreview] = useState<{ html: string; width: number; height: number } | null>(
+    null
+  )
+
+  useEffect(() => {
+    if (bottomTab !== 'preview' || !project) return
+    let cancelled = false
+    void window.pressroom.project
+      .previewHtml(project)
+      .then((result) => {
+        if (!cancelled) setPreview(result)
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bottomTab, project])
 
   const selectedElement = project?.elements.find((e) => e.id === selection[0])
   const selectedRegion = project?.regions.find((r) => r.id === selectedRegionId)
@@ -184,6 +205,12 @@ export default function BottomPanel(): JSX.Element {
 
         {project && bottomTab === 'checks' && (
           <>
+            <div className="field">
+              <button className="btn btn-primary" onClick={() => void runChecks()}>
+                运行程序化检查
+              </button>
+              <span className="empty">与视觉检查分离；视觉检查由 Agent 触发。</span>
+            </div>
             {project.checks.length === 0 && <div className="empty">尚未运行检查。</div>}
             {project.checks.map((check) => (
               <div key={check.id} className="timeline-item">
@@ -236,7 +263,22 @@ export default function BottomPanel(): JSX.Element {
         )}
 
         {project && bottomTab === 'preview' && (
-          <div className="empty">渲染预览在 Render Engine 阶段接入（PNG / PDF）。</div>
+          <>
+            {!preview && <div className="empty">正在生成渲染预览…</div>}
+            {preview && (
+              <iframe
+                title="渲染预览"
+                srcDoc={preview.html}
+                style={{
+                  width: '100%',
+                  height: 360,
+                  border: '1px solid var(--line)',
+                  borderRadius: 8,
+                  background: '#fff'
+                }}
+              />
+            )}
+          </>
         )}
       </div>
     </section>
