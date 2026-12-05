@@ -255,6 +255,53 @@ describe('AgentRuntime', () => {
     expect(run.status).toBe('completed')
   })
 
+  it('模型自造工具名时不终止运行，错误回灌后由模型改用合法工具', async () => {
+    const harness = createHarness()
+    const { provider, calls } = createProvider([
+      {
+        thought: '登记来源',
+        step: '事实核查',
+        tool: 'create_source_reference',
+        input: { title: '某条投稿' },
+        done: false
+      },
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({
+      provider,
+      tools: AGENT_TOOLS,
+      ctx: harness.ctx,
+      onEvent: (event) => harness.timeline.push(event)
+    })
+
+    const run = await runtime.start('测试未知工具')
+
+    expect(run.status).toBe('completed')
+    expect(run.toolCalls).toHaveLength(1)
+    expect(run.toolCalls[0]?.tool).toBe('create_source_reference')
+    expect(run.toolCalls[0]?.resolution).toBe('unresolved')
+    expect(run.toolCalls[0]?.error).toContain('未知工具')
+    expect(run.toolCalls[0]?.error).toContain('create_text')
+    // 下一轮模型能看到错误与合法工具清单
+    expect(JSON.stringify(calls[1])).toContain('未知工具')
+    expect(harness.timeline.some((event) => event.kind === 'error')).toBe(true)
+  })
+
+  it('系统提示列出可用工具并说明来源登记方式', async () => {
+    const harness = createHarness()
+    const { provider, calls } = createProvider([
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    await runtime.start('检查提示词')
+
+    const system = calls[0]?.[0]?.content ?? ''
+    expect(system).toContain('不得自造工具名')
+    expect(system).toContain('没有独立的来源登记工具')
+    for (const tool of AGENT_TOOLS) expect(system).toContain(tool.name)
+  })
+
   it('maxSteps 耗尽时结束运行', async () => {
     const harness = createHarness({ ...DEFAULT_BUDGET, maxSteps: 1 })
     const { provider } = createProvider([

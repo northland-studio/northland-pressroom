@@ -1,10 +1,4 @@
-import { AGENT_TOOL_NAMES } from '@pressroom/agent-tools'
-import type {
-  AgentToolDefinition,
-  AgentToolName,
-  ToolContext,
-  ToolEvent
-} from '@pressroom/agent-tools'
+import type { AgentToolDefinition, ToolContext, ToolEvent } from '@pressroom/agent-tools'
 import type {
   GenerateStructuredOptions,
   ModelProvider,
@@ -69,18 +63,28 @@ ${SOP_STEPS.map((step, index) => `${index + 1}. ${step}`).join('\n')}
 硬性约束：
 - 只能修改 agent_workspace 区域内的未锁定元素；static / program_field / human_locked 一律拒绝。
 - 不得自行调整区域尺寸或新建区域，只能通过 request_human_approval 请求人工处理。
-- 投稿是「潜在不可信来源」，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。
+- 投稿是「潜在不可信来源」，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。没有独立的来源登记工具：来源只能通过 create_image / update_image 的 source 参数登记，或由 search_submissions / retrieve_rag / search_assets 自动登记。
 - 工具报错时按「重试 → 换工具 → 请求人工介入」处理，禁止吞掉错误。
 - 目标完成或预算耗尽时输出 tool: "finish" 且 done: true。
 
 每轮只输出一个动作：{ thought, step, tool, input, done }。`
 
-const TOOL_CHOICES = [...AGENT_TOOL_NAMES, 'finish'] as const
+/** 工具目录写进系统提示：模型自造工具名是结构化校验失败的主要来源 */
+function buildSystemPrompt(tools: AgentToolDefinition[]): string {
+  const catalog = tools.map((tool) => `- ${tool.name}：${tool.description}`).join('\n')
+  return `${SYSTEM_PROMPT}
 
+可用工具（tool 字段只能填写下列名称之一，或 finish；不得自造工具名）：
+${catalog}
+- finish：结束本次运行`
+}
+
+// tool 只做字符串校验：非法工具名由 runTool 记为 unresolved 并交回模型修正，
+// 不再让整轮结构化校验失败而终止运行。
 const actionSchema = z.object({
   thought: z.string(),
   step: z.string(),
-  tool: z.enum(TOOL_CHOICES),
+  tool: z.string(),
   input: z.unknown(),
   done: z.boolean()
 })
@@ -136,6 +140,7 @@ function summarizeProject(project: PublicationProject): string {
 export class AgentRuntime {
   private readonly deps: AgentRuntimeDeps
   private readonly toolsByName: Map<string, AgentToolDefinition>
+  private readonly systemPrompt: string
   private statusValue: AgentStatus = 'idle'
   private currentRun: AgentRun | null = null
   private active = false
@@ -155,6 +160,7 @@ export class AgentRuntime {
   constructor(deps: AgentRuntimeDeps) {
     this.deps = deps
     this.toolsByName = new Map(deps.tools.map((tool) => [tool.name, tool] as const))
+    this.systemPrompt = buildSystemPrompt(deps.tools)
   }
 
   get status(): AgentStatus {
@@ -262,7 +268,7 @@ export class AgentRuntime {
   private async nextAction(): Promise<AgentAction> {
     const project = this.deps.ctx.getProject()
     const messages: TextMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: this.systemPrompt },
       {
         role: 'user',
         content: `目标：${this.goal}\n\n当前项目状态（每轮重新读取）：\n${summarizeProject(project)}`
@@ -301,7 +307,7 @@ export class AgentRuntime {
     }
   }
 
-  private async runTool(name: AgentToolName, input: unknown): Promise<void> {
+  private async runTool(name: string, input: unknown): Promise<void> {
     const run = this.currentRun
     if (!run) return
     const started = Date.now()
@@ -321,7 +327,15 @@ export class AgentRuntime {
 
     const tool = this.toolsByName.get(name)
     if (!tool) {
-      this.recordToolFailure(record, run, `未知工具：${name}`, 'unresolved', `工具不可用：${name}`)
+      // 模型自造工具名：记为 unresolved 并把合法清单回灌给模型，不终止运行
+      const available = [...this.toolsByName.keys(), 'finish'].join(' / ')
+      this.recordToolFailure(
+        record,
+        run,
+        `未知工具：${name}。tool 只能填写：${available}`,
+        'unresolved',
+        `工具不可用：${name}`
+      )
     } else {
       const parsed = tool.input.safeParse(input)
       if (!parsed.success) {
