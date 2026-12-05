@@ -137,6 +137,10 @@ export interface PublicationMetadata {
   publisher?: string
   status: PublicationStatus
   version: number
+  /** 已发布记录的 id，用于重发/下架 */
+  publishedPostId?: number
+  publishedAt?: string
+  publishedImageUrl?: string
   createdAt: string
   updatedAt: string
 }
@@ -149,18 +153,25 @@ export interface AgentState {
   updatedAt: string
 }
 
+export interface ProjectSnapshot {
+  elements: PublicationElement[]
+  regions: PublicationRegion[]
+}
+
 export interface HistoryEntry {
   id: string
   at: string
   source: HistorySource
   label: string
-  /** 变更前后的元素快照（用于 undo/redo 与版本对比） */
-  before: PublicationElement[]
-  after: PublicationElement[]
+  /** 变更前后的快照（用于 undo/redo 与版本对比） */
+  before: ProjectSnapshot
+  after: ProjectSnapshot
 }
 
 export interface ProjectHistory {
   entries: HistoryEntry[]
+  /** 指向最后一次已应用的条目；-1 表示初始状态 */
+  cursor: number
 }
 
 export interface CheckResult {

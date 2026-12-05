@@ -1,0 +1,1229 @@
+import { readFile } from 'node:fs/promises'
+import { createId, nowIso } from '@pressroom/shared'
+import {
+  addElement,
+  deleteElement,
+  groupElements,
+  moveElement,
+  resizeElement,
+  rotateElement,
+  ungroupElements,
+  updateElement
+} from '@pressroom/publication-schema'
+import type {
+  ElementStyle,
+  ElementType,
+  OperationResult,
+  PublicationAsset,
+  PublicationElement,
+  PublicationProject,
+  PublicationRegion,
+  SourceKind,
+  SourceReference
+} from '@pressroom/publication-schema'
+import { z } from 'zod'
+import type { ToolContext } from './context'
+import type { AgentPermission, AgentToolDefinition, AgentToolName } from './registry'
+
+/**
+ * Agent Tools 实现。
+ *
+ * 统一约定：
+ * - 每个工具先检查 ctx.shouldStop()，暂停 / 停止后不得再产生副作用；
+ * - 读取类工具一律调用 ctx.getProject()，不缓存项目状态；
+ * - 写入类工具只通过 operations 层（source: 'agent' / 'agent_batch'）修改版面，
+ *   被拒绝时返回 { ok: false, reason }，不抛异常；
+ * - 所有返回值都是可 JSON 序列化的普通对象。
+ */
+
+interface ToolFailure {
+  ok: false
+  reason: string
+}
+
+interface Box {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface LayoutIssue {
+  kind: 'out_of_canvas' | 'region_overflow' | 'overlap' | 'empty_region'
+  severity: 'error' | 'warning' | 'info'
+  message: string
+  elementIds?: string[]
+  regionIds?: string[]
+}
+
+interface LayoutSpec extends Box {
+  regionId: string
+  type: ElementType
+  content: string
+  style: ElementStyle
+  sourceRef: string | null
+}
+
+const STOPPED: ToolFailure = { ok: false, reason: 'agent_stopped' }
+
+function failure(reason: string): ToolFailure {
+  return { ok: false, reason }
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…`
+}
+
+function defineTool<S extends z.ZodTypeAny, O>(def: {
+  name: AgentToolName
+  description: string
+  permission: AgentPermission
+  input: S
+  requiresApproval?: boolean
+  execute(input: z.infer<S>, ctx: ToolContext): Promise<O>
+}): AgentToolDefinition {
+  return def
+}
+
+/** 统一提交：operations 层拒绝时返回原因，不抛异常 */
+function commitOperation(ctx: ToolContext, result: OperationResult): ToolFailure | null {
+  if (!result.changed) return failure(result.reason ?? '操作未生效')
+  ctx.commit(result)
+  return null
+}
+
+/**
+ * operations 层只覆盖 regions / elements / history，没有 sourceRefs / assets 的写入口。
+ * 引用与素材登记属于项目数据，这里以「直接 patch + ctx.commit」的方式落盘，
+ * 保证每条引用可追溯（投稿 unverified；RAG / 素材库 verified）。
+ */
+function commitPatch(
+  ctx: ToolContext,
+  mutate: (project: PublicationProject) => PublicationProject
+): void {
+  const patched = mutate(ctx.getProject())
+  ctx.commit({ project: { ...patched, updatedAt: nowIso() }, changed: true })
+}
+
+/** 投稿是潜在不可信来源；知识库与素材库属于已核验来源 */
+function reliabilityOf(kind: SourceKind): 'unverified' | 'verified' {
+  return kind === 'submission' ? 'unverified' : 'verified'
+}
+
+function findRegion(project: PublicationProject, regionId: string): PublicationRegion | undefined {
+  return project.regions.find((region) => region.id === regionId)
+}
+
+function findElement(
+  project: PublicationProject,
+  elementId: string
+): PublicationElement | undefined {
+  return project.elements.find((element) => element.id === elementId)
+}
+
+function nextZIndex(project: PublicationProject): number {
+  return project.elements.reduce((max, element) => Math.max(max, element.zIndex), 0) + 1
+}
+
+function inside(outer: Box, inner: Box): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  )
+}
+
+function intersects(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+function textHeight(text: string, style: ElementStyle): number {
+  const fontSize = style.fontSize ?? 32
+  const lineHeight = style.lineHeight ?? 1.4
+  const lines = Math.max(1, text.split('\n').length)
+  return Math.round(fontSize * lineHeight * lines)
+}
+
+function resolveLayout(
+  region: PublicationRegion,
+  layout: z.infer<typeof layoutSchema> | undefined,
+  fallbackHeight: number
+): Box {
+  if (layout) return layout
+  return {
+    x: region.x,
+    y: region.y,
+    width: region.width,
+    height: Math.max(16, Math.min(fallbackHeight, region.height))
+  }
+}
+
+function fileNameOf(uri: string): string {
+  const clean = uri.split('?')[0] ?? uri
+  const name = clean.slice(clean.lastIndexOf('/') + 1)
+  return name.length > 0 ? name : 'image'
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function pickString(record: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim().length > 0) return value
+  }
+  return undefined
+}
+
+function appendRefs(project: PublicationProject, refs: SourceReference[]): SourceReference[] {
+  const seen = new Set(project.sourceRefs.map((ref) => `${ref.kind}:${ref.sourceId ?? ref.title}`))
+  const added: SourceReference[] = []
+  for (const ref of refs) {
+    const key = `${ref.kind}:${ref.sourceId ?? ref.title}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    added.push(ref)
+  }
+  return added
+}
+
+function createSourceRef(input: z.infer<typeof sourceInputSchema>): SourceReference {
+  return {
+    id: createId('src'),
+    kind: input.kind,
+    title: input.title,
+    url: input.url,
+    sourceId: input.sourceId,
+    excerpt: input.excerpt,
+    reliability: reliabilityOf(input.kind),
+    retrievedAt: nowIso()
+  }
+}
+
+/** 登记图片素材（按 uri 去重）并把引用写入项目 */
+function registerImage(
+  ctx: ToolContext,
+  input: {
+    uri: string
+    name: string
+    asset?: z.infer<typeof assetInputSchema>
+    sourceRef?: SourceReference | null
+  }
+): PublicationAsset {
+  const project = ctx.getProject()
+  const sourceRef = input.sourceRef ?? null
+  const existing = project.assets.find((asset) => asset.uri === input.uri)
+  const asset: PublicationAsset = existing ?? {
+    id: input.asset?.id ?? createId('asset'),
+    type: 'image',
+    name: input.name,
+    uri: input.uri,
+    mimeType: input.asset?.mimeType,
+    size: input.asset?.size,
+    width: input.asset?.width,
+    height: input.asset?.height,
+    sourceRef: sourceRef?.id ?? null
+  }
+  const sourceRefs =
+    sourceRef && !project.sourceRefs.some((ref) => ref.id === sourceRef.id)
+      ? [...project.sourceRefs, sourceRef]
+      : project.sourceRefs
+  ctx.commit({
+    project: {
+      ...project,
+      assets: existing ? project.assets : [...project.assets, asset],
+      sourceRefs,
+      updatedAt: nowIso()
+    },
+    changed: true
+  })
+  return asset
+}
+
+// ------------------------------------------------------------------ Schemas
+
+const emptyInputSchema = z.object({})
+
+const layoutSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive(),
+  height: z.number().positive()
+})
+
+const textStyleSchema = z.object({
+  fontSize: z.number().positive().optional(),
+  fontWeight: z.number().optional(),
+  color: z.string().optional(),
+  textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
+  lineHeight: z.number().positive().optional()
+})
+
+const imageStyleSchema = z.object({
+  objectFit: z.enum(['cover', 'contain', 'fill']).optional()
+})
+
+const sourceInputSchema = z.object({
+  kind: z.enum(['submission', 'rag', 'asset', 'manual']),
+  title: z.string().min(1),
+  url: z.string().optional(),
+  sourceId: z.string().optional(),
+  excerpt: z.string().optional()
+})
+
+const assetInputSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  mimeType: z.string().optional(),
+  size: z.number().optional()
+})
+
+const elementTypeSchema = z.enum([
+  'Text',
+  'RichText',
+  'Image',
+  'Shape',
+  'Divider',
+  'Group',
+  'Caption',
+  'PageNumber',
+  'DateField',
+  'IssueNumber'
+])
+
+const planItemSchema = z.object({
+  kind: z.enum(['headline', 'subhead', 'body', 'caption', 'image', 'divider']),
+  content: z.string().optional(),
+  uri: z.string().optional(),
+  sourceRefId: z.string().optional(),
+  fontSize: z.number().positive().optional(),
+  fontWeight: z.number().optional(),
+  color: z.string().optional(),
+  textAlign: z.enum(['left', 'center', 'right', 'justify']).optional()
+})
+
+const planSpecSchema = z.object({
+  regionId: z.string().min(1),
+  type: elementTypeSchema,
+  content: z.string().optional(),
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+  style: z
+    .object({
+      fontSize: z.number().optional(),
+      fontWeight: z.number().optional(),
+      lineHeight: z.number().optional(),
+      textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
+      color: z.string().optional(),
+      objectFit: z.enum(['cover', 'contain', 'fill']).optional()
+    })
+    .optional(),
+  sourceRef: z.string().nullable().optional()
+})
+
+const visionReportSchema = z.object({
+  crowded: z.boolean(),
+  whitespaceIssues: z.boolean(),
+  imageSizingIssues: z.boolean(),
+  headlineProminent: z.boolean(),
+  hierarchyIssues: z.boolean(),
+  misalignment: z.boolean(),
+  textOverflow: z.boolean(),
+  duplicatedInfo: z.boolean(),
+  notes: z.array(z.string())
+})
+
+const VISION_PROMPT = `你正在检查一页出版物的渲染图。请只输出一个 JSON 对象，不要输出其他文字，字段必须完整：
+{
+  "crowded": boolean,
+  "whitespaceIssues": boolean,
+  "imageSizingIssues": boolean,
+  "headlineProminent": boolean,
+  "hierarchyIssues": boolean,
+  "misalignment": boolean,
+  "textOverflow": boolean,
+  "duplicatedInfo": boolean,
+  "notes": string[]
+}`
+
+function extractJsonObject(text: string): string | null {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/)
+  const body = fenced?.[1] ?? text
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  return body.slice(start, end + 1)
+}
+
+function parseVisionReport(text: string): z.infer<typeof visionReportSchema> | null {
+  const json = extractJsonObject(text)
+  if (!json) return null
+  try {
+    const parsed = visionReportSchema.safeParse(JSON.parse(json))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+// ------------------------------------------------------------- Read tools
+
+const getProjectTool = defineTool({
+  name: 'get_project',
+  description: '读取项目概览：画布、区域 / 元素 / 素材 / 引用数量',
+  permission: 'modify_workspace',
+  input: emptyInputSchema,
+  execute: async (_input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    return {
+      ok: true,
+      id: project.id,
+      title: project.title,
+      publicationType: project.publicationType,
+      issue: project.issue ?? null,
+      canvas: project.canvas,
+      status: project.metadata.status,
+      counts: {
+        regions: project.regions.length,
+        elements: project.elements.length,
+        assets: project.assets.length,
+        sourceRefs: project.sourceRefs.length
+      },
+      updatedAt: project.updatedAt
+    }
+  }
+})
+
+const getRegionsTool = defineTool({
+  name: 'get_regions',
+  description: '读取区域列表（可按类型过滤），用于确认 Agent 可写范围',
+  permission: 'modify_workspace',
+  input: z.object({
+    type: z.enum(['agent_workspace', 'static', 'program_field', 'human_locked']).optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const regions = ctx
+      .getProject()
+      .regions.filter((region) => input.type === undefined || region.type === input.type)
+    return { ok: true, regions }
+  }
+})
+
+const getElementsTool = defineTool({
+  name: 'get_elements',
+  description: '读取元素列表（可按区域 / 类型过滤）',
+  permission: 'modify_workspace',
+  input: z.object({
+    regionId: z.string().optional(),
+    type: elementTypeSchema.optional(),
+    includeHidden: z.boolean().optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const elements = ctx.getProject().elements.filter((element) => {
+      if (input.regionId !== undefined && element.regionId !== input.regionId) return false
+      if (input.type !== undefined && element.type !== input.type) return false
+      if (input.includeHidden !== true && !element.visible) return false
+      return true
+    })
+    return { ok: true, elements }
+  }
+})
+
+const inspectLayoutTool = defineTool({
+  name: 'inspect_layout',
+  description: '几何巡检：越界、溢出区域、重叠、空区域',
+  permission: 'modify_workspace',
+  input: z.object({ regionId: z.string().optional() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const canvas: Box = { x: 0, y: 0, width: project.canvas.width, height: project.canvas.height }
+    const regionById = new Map(project.regions.map((region) => [region.id, region]))
+    const issues: LayoutIssue[] = []
+
+    const elements = project.elements.map((element) => {
+      const owner = element.regionId ? regionById.get(element.regionId) : undefined
+      const insideCanvas = inside(canvas, element)
+      const insideRegion = owner ? inside(owner, element) : true
+      if (!insideCanvas) {
+        issues.push({
+          kind: 'out_of_canvas',
+          severity: 'error',
+          message: `元素 ${element.id} 超出画布`,
+          elementIds: [element.id]
+        })
+      }
+      if (owner && !insideRegion) {
+        issues.push({
+          kind: 'region_overflow',
+          severity: 'warning',
+          message: `元素 ${element.id} 超出区域「${owner.name}」`,
+          elementIds: [element.id],
+          regionIds: [owner.id]
+        })
+      }
+      return {
+        id: element.id,
+        type: element.type,
+        regionId: element.regionId,
+        x: element.x,
+        y: element.y,
+        width: element.width,
+        height: element.height,
+        rotation: element.rotation,
+        zIndex: element.zIndex,
+        visible: element.visible,
+        locked: element.locked,
+        insideCanvas,
+        insideRegion
+      }
+    })
+
+    const stackable = project.elements.filter((element) => element.visible)
+    for (let i = 0; i < stackable.length; i += 1) {
+      for (let j = i + 1; j < stackable.length; j += 1) {
+        const a = stackable[i]
+        const b = stackable[j]
+        if (a && b && intersects(a, b)) {
+          issues.push({
+            kind: 'overlap',
+            severity: 'info',
+            message: `元素 ${a.id} 与 ${b.id} 重叠`,
+            elementIds: [a.id, b.id]
+          })
+        }
+      }
+    }
+
+    const regions = project.regions
+      .filter((region) => input.regionId === undefined || region.id === input.regionId)
+      .map((region) => {
+        const elementCount = project.elements.filter(
+          (element) => element.regionId === region.id
+        ).length
+        if (elementCount === 0) {
+          issues.push({
+            kind: 'empty_region',
+            severity: 'info',
+            message: `区域「${region.name}」为空`,
+            regionIds: [region.id]
+          })
+        }
+        return {
+          id: region.id,
+          name: region.name,
+          type: region.type,
+          locked: region.locked,
+          x: region.x,
+          y: region.y,
+          width: region.width,
+          height: region.height,
+          elementCount
+        }
+      })
+
+    return {
+      ok: true,
+      canvas: project.canvas,
+      regions,
+      elements,
+      issues: issues.slice(0, 50),
+      issueCount: issues.length
+    }
+  }
+})
+
+// ---------------------------------------------------------- Mutating tools
+
+const createTextTool = defineTool({
+  name: 'create_text',
+  description: '在 agent_workspace 区域内新建文本元素',
+  permission: 'modify_workspace',
+  input: z.object({
+    regionId: z.string().min(1),
+    text: z.string(),
+    style: textStyleSchema.optional(),
+    layout: layoutSchema.optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const region = findRegion(project, input.regionId)
+    if (!region) return failure(`区域 ${input.regionId} 不存在`)
+    const style: ElementStyle = input.style ?? {}
+    const layout = resolveLayout(region, input.layout, textHeight(input.text, style))
+    const element: PublicationElement = {
+      id: createId('el'),
+      type: 'Text',
+      x: layout.x,
+      y: layout.y,
+      width: layout.width,
+      height: layout.height,
+      rotation: 0,
+      zIndex: nextZIndex(project),
+      visible: true,
+      locked: false,
+      content: input.text,
+      style,
+      regionId: region.id,
+      sourceRef: null
+    }
+    const blocked = commitOperation(ctx, addElement(project, element, 'agent'))
+    if (blocked) return blocked
+    return { ok: true, element }
+  }
+})
+
+const updateTextTool = defineTool({
+  name: 'update_text',
+  description: '更新文本内容、样式或位置',
+  permission: 'modify_workspace',
+  input: z.object({
+    elementId: z.string().min(1),
+    regionId: z.string().min(1).optional(),
+    text: z.string().optional(),
+    style: textStyleSchema.optional(),
+    layout: layoutSchema.optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const element = findElement(project, input.elementId)
+    if (!element) return failure(`元素 ${input.elementId} 不存在`)
+    const patch: Partial<Omit<PublicationElement, 'id'>> = {}
+    if (input.text !== undefined) patch.content = input.text
+    if (input.style !== undefined) patch.style = { ...element.style, ...input.style }
+    if (input.layout !== undefined) {
+      patch.x = input.layout.x
+      patch.y = input.layout.y
+      patch.width = input.layout.width
+      patch.height = input.layout.height
+    }
+    if (input.regionId !== undefined) {
+      // 目标区域必须仍然是 Agent 工作区，避免把元素挪进人工锁定区域
+      const target = findRegion(project, input.regionId)
+      if (!target) return failure(`区域 ${input.regionId} 不存在`)
+      if (target.locked || target.type !== 'agent_workspace') {
+        return failure(`区域「${target.name}」不是 Agent 可写工作区`)
+      }
+      patch.regionId = target.id
+    }
+    if (Object.keys(patch).length === 0) return failure('没有需要更新的字段')
+    const blocked = commitOperation(ctx, updateElement(project, input.elementId, patch, 'agent'))
+    if (blocked) return blocked
+    return {
+      ok: true,
+      elementId: input.elementId,
+      element: findElement(ctx.getProject(), input.elementId) ?? null
+    }
+  }
+})
+
+const createImageTool = defineTool({
+  name: 'create_image',
+  description: '在 agent_workspace 区域内新建图片元素，并登记素材与来源引用',
+  permission: 'modify_workspace',
+  input: z.object({
+    regionId: z.string().min(1),
+    uri: z.string().min(1),
+    name: z.string().optional(),
+    style: imageStyleSchema.optional(),
+    layout: layoutSchema.optional(),
+    asset: assetInputSchema.optional(),
+    source: sourceInputSchema.optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const region = findRegion(project, input.regionId)
+    if (!region) return failure(`区域 ${input.regionId} 不存在`)
+    const sourceRef = input.source ? createSourceRef(input.source) : null
+    const layout = resolveLayout(region, input.layout, Math.round(region.width * 0.5625))
+    const element: PublicationElement = {
+      id: createId('el'),
+      type: 'Image',
+      x: layout.x,
+      y: layout.y,
+      width: layout.width,
+      height: layout.height,
+      rotation: 0,
+      zIndex: nextZIndex(project),
+      visible: true,
+      locked: false,
+      content: input.uri,
+      style: input.style ?? {},
+      regionId: region.id,
+      sourceRef: sourceRef?.id ?? null
+    }
+    const blocked = commitOperation(ctx, addElement(project, element, 'agent'))
+    if (blocked) return blocked
+    const asset = registerImage(ctx, {
+      uri: input.uri,
+      name: input.name ?? input.asset?.name ?? fileNameOf(input.uri),
+      asset: input.asset,
+      sourceRef
+    })
+    return { ok: true, element, assetId: asset.id, sourceRefId: sourceRef?.id ?? null }
+  }
+})
+
+const updateImageTool = defineTool({
+  name: 'update_image',
+  description: '更新图片 uri、样式或位置，并登记素材与来源引用',
+  permission: 'modify_workspace',
+  input: z.object({
+    elementId: z.string().min(1),
+    uri: z.string().min(1).optional(),
+    name: z.string().optional(),
+    style: imageStyleSchema.optional(),
+    layout: layoutSchema.optional(),
+    asset: assetInputSchema.optional(),
+    source: sourceInputSchema.optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const element = findElement(project, input.elementId)
+    if (!element) return failure(`元素 ${input.elementId} 不存在`)
+    const sourceRef = input.source ? createSourceRef(input.source) : null
+    const patch: Partial<Omit<PublicationElement, 'id'>> = {}
+    if (input.uri !== undefined) patch.content = input.uri
+    if (input.style !== undefined) patch.style = { ...element.style, ...input.style }
+    if (input.layout !== undefined) {
+      patch.x = input.layout.x
+      patch.y = input.layout.y
+      patch.width = input.layout.width
+      patch.height = input.layout.height
+    }
+    if (sourceRef) patch.sourceRef = sourceRef.id
+    if (Object.keys(patch).length === 0) return failure('没有需要更新的字段')
+    const blocked = commitOperation(ctx, updateElement(project, input.elementId, patch, 'agent'))
+    if (blocked) return blocked
+
+    let assetId: string | null = null
+    if (input.uri !== undefined || input.asset !== undefined) {
+      const uri = input.uri ?? element.content
+      assetId = registerImage(ctx, {
+        uri,
+        name: input.name ?? input.asset?.name ?? fileNameOf(uri),
+        asset: input.asset,
+        sourceRef
+      }).id
+    } else if (sourceRef) {
+      commitPatch(ctx, (current) => ({
+        ...current,
+        sourceRefs: [...current.sourceRefs, sourceRef]
+      }))
+    }
+    return { ok: true, elementId: input.elementId, assetId, sourceRefId: sourceRef?.id ?? null }
+  }
+})
+
+const moveElementTool = defineTool({
+  name: 'move_element',
+  description: '移动元素（编组会带动子元素）',
+  permission: 'modify_workspace',
+  input: z.object({ elementId: z.string().min(1), x: z.number(), y: z.number() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const blocked = commitOperation(
+      ctx,
+      moveElement(ctx.getProject(), input.elementId, input.x, input.y, 'agent')
+    )
+    if (blocked) return blocked
+    return { ok: true, elementId: input.elementId, x: input.x, y: input.y }
+  }
+})
+
+const resizeElementTool = defineTool({
+  name: 'resize_element',
+  description: '调整元素尺寸',
+  permission: 'modify_workspace',
+  input: z.object({
+    elementId: z.string().min(1),
+    width: z.number().positive(),
+    height: z.number().positive()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const blocked = commitOperation(
+      ctx,
+      resizeElement(ctx.getProject(), input.elementId, input.width, input.height, 'agent')
+    )
+    if (blocked) return blocked
+    return { ok: true, elementId: input.elementId, width: input.width, height: input.height }
+  }
+})
+
+const rotateElementTool = defineTool({
+  name: 'rotate_element',
+  description: '旋转元素（角度制）',
+  permission: 'modify_workspace',
+  input: z.object({ elementId: z.string().min(1), rotation: z.number() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const blocked = commitOperation(
+      ctx,
+      rotateElement(ctx.getProject(), input.elementId, input.rotation, 'agent')
+    )
+    if (blocked) return blocked
+    return { ok: true, elementId: input.elementId, rotation: input.rotation }
+  }
+})
+
+const deleteElementTool = defineTool({
+  name: 'delete_element',
+  description: '删除元素（高风险，必须人工批准）',
+  permission: 'modify_workspace',
+  requiresApproval: true,
+  input: z.object({ elementId: z.string().min(1), reason: z.string().optional() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const element = findElement(ctx.getProject(), input.elementId)
+    if (!element) return failure(`元素 ${input.elementId} 不存在`)
+    const approved = await ctx.requestApproval({
+      title: '删除元素',
+      message: `确认删除 ${element.type} 元素 ${element.id}？内容：${truncate(element.content, 40)}`
+    })
+    if (!approved) return failure('approval_denied')
+    // 批准期间人工可能已经改动项目，删除前重新读取
+    const blocked = commitOperation(ctx, deleteElement(ctx.getProject(), input.elementId, 'agent'))
+    if (blocked) return blocked
+    return { ok: true, elementId: input.elementId }
+  }
+})
+
+const groupElementsTool = defineTool({
+  name: 'group_elements',
+  description: '把多个元素编组',
+  permission: 'modify_workspace',
+  input: z.object({ elementIds: z.array(z.string().min(1)).min(2) }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const blocked = commitOperation(ctx, groupElements(ctx.getProject(), input.elementIds, 'agent'))
+    if (blocked) return blocked
+    const wanted = new Set(input.elementIds)
+    const group = ctx
+      .getProject()
+      .elements.filter((element) => element.type === 'Group')
+      .reverse()
+      .find((element) => {
+        const children = element.children ?? []
+        return children.length === wanted.size && children.every((id) => wanted.has(id))
+      })
+    return { ok: true, groupId: group?.id ?? null, elementIds: input.elementIds }
+  }
+})
+
+const ungroupElementsTool = defineTool({
+  name: 'ungroup_elements',
+  description: '解除编组（子元素保留）',
+  permission: 'modify_workspace',
+  input: z.object({ groupId: z.string().min(1) }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const blocked = commitOperation(ctx, ungroupElements(ctx.getProject(), input.groupId, 'agent'))
+    if (blocked) return blocked
+    return { ok: true, groupId: input.groupId }
+  }
+})
+
+// ---------------------------------------------------------- Layout planning
+
+const PLAN_PRESETS: Record<
+  z.infer<typeof planItemSchema>['kind'],
+  { type: ElementType; weight: number; style: ElementStyle }
+> = {
+  headline: {
+    type: 'Text',
+    weight: 1.4,
+    style: { fontSize: 64, fontWeight: 700, lineHeight: 1.2 }
+  },
+  subhead: { type: 'Text', weight: 1, style: { fontSize: 40, fontWeight: 600, lineHeight: 1.3 } },
+  body: { type: 'Text', weight: 1.8, style: { fontSize: 28, fontWeight: 400, lineHeight: 1.5 } },
+  caption: {
+    type: 'Caption',
+    weight: 0.6,
+    style: { fontSize: 22, fontWeight: 400, lineHeight: 1.4 }
+  },
+  image: { type: 'Image', weight: 2.4, style: { objectFit: 'cover' } },
+  divider: { type: 'Divider', weight: 0.15, style: {} }
+}
+
+function planStyleOverrides(item: z.infer<typeof planItemSchema>): ElementStyle {
+  const style: ElementStyle = {}
+  if (item.fontSize !== undefined) style.fontSize = item.fontSize
+  if (item.fontWeight !== undefined) style.fontWeight = item.fontWeight
+  if (item.color !== undefined) style.color = item.color
+  if (item.textAlign !== undefined) style.textAlign = item.textAlign
+  return style
+}
+
+const createLayoutPlanTool = defineTool({
+  name: 'create_layout_plan',
+  description: '按区域生成结构化版面方案（不修改项目），返回元素规格数组',
+  permission: 'modify_workspace',
+  input: z.object({
+    regionId: z.string().min(1),
+    items: z.array(planItemSchema).min(1),
+    gap: z.number().min(0).optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const region = findRegion(ctx.getProject(), input.regionId)
+    if (!region) return failure(`区域 ${input.regionId} 不存在`)
+    const gap = input.gap ?? 16
+    const available = region.height - gap * (input.items.length - 1)
+    const totalWeight = input.items.reduce((sum, item) => sum + PLAN_PRESETS[item.kind].weight, 0)
+    const specs: LayoutSpec[] = []
+    let y = region.y
+    let used = 0
+    for (const item of input.items) {
+      const preset = PLAN_PRESETS[item.kind]
+      const height =
+        available > 0 ? Math.max(16, Math.round((available * preset.weight) / totalWeight)) : 24
+      specs.push({
+        regionId: region.id,
+        type: preset.type,
+        content: item.kind === 'image' ? (item.uri ?? '') : (item.content ?? ''),
+        x: region.x,
+        y,
+        width: region.width,
+        height,
+        style: { ...preset.style, ...planStyleOverrides(item) },
+        sourceRef: item.sourceRefId ?? null
+      })
+      y += height + gap
+      used += height
+    }
+    const totalHeight = used + gap * (input.items.length - 1)
+    const overflowing = specs.filter((spec) => !inside(region, spec))
+    return {
+      ok: true,
+      plan: {
+        regionId: region.id,
+        region: { x: region.x, y: region.y, width: region.width, height: region.height },
+        specs,
+        totalHeight,
+        overflow: overflowing.length > 0,
+        overflowCount: overflowing.length
+      }
+    }
+  }
+})
+
+const applyLayoutPlanTool = defineTool({
+  name: 'apply_layout_plan',
+  description: '应用版面方案；任何规格超出所属区域时只能请求人工调整区域，Agent 不得自行改区域',
+  permission: 'modify_workspace',
+  input: z.object({ specs: z.array(planSpecSchema).min(1) }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const regions = new Map(ctx.getProject().regions.map((region) => [region.id, region]))
+    const missing = [...new Set(input.specs.map((spec) => spec.regionId))].filter(
+      (regionId) => !regions.has(regionId)
+    )
+    if (missing.length > 0) return failure(`区域不存在：${missing.join('、')}`)
+
+    const overflow = input.specs.filter((spec) => {
+      const region = regions.get(spec.regionId)
+      return region !== undefined && !inside(region, spec)
+    })
+    if (overflow.length > 0) {
+      // 区域尺寸属于人工权限：先请求批准并等待，Agent 不做任何区域修改
+      const approved = await ctx.requestApproval({
+        title: '版面超出区域',
+        message: `以下 ${overflow.length} 个元素超出所属区域，Agent 不得修改区域尺寸，请人工调整区域后重试：${overflow
+          .map((spec) => `${spec.type}@${spec.x},${spec.y},${spec.width}x${spec.height}`)
+          .join('；')}`
+      })
+      return {
+        ok: false,
+        reason: 'region_overflow',
+        requiresRegionResize: true,
+        approved,
+        overflow: overflow.length
+      }
+    }
+
+    const created: string[] = []
+    for (const spec of input.specs) {
+      const current = ctx.getProject()
+      const element: PublicationElement = {
+        id: createId('el'),
+        type: spec.type,
+        x: spec.x,
+        y: spec.y,
+        width: spec.width,
+        height: spec.height,
+        rotation: 0,
+        zIndex: nextZIndex(current),
+        visible: true,
+        locked: false,
+        content: spec.content ?? '',
+        style: spec.style ?? {},
+        regionId: spec.regionId,
+        sourceRef: spec.sourceRef ?? null
+      }
+      const blocked = commitOperation(ctx, addElement(current, element, 'agent_batch'))
+      if (blocked) return { ...blocked, created }
+      created.push(element.id)
+    }
+    return { ok: true, created }
+  }
+})
+
+// ------------------------------------------------------- Render / check tools
+
+const renderPageTool = defineTool({
+  name: 'render_page',
+  description: '把当前项目渲染为 PNG / PDF',
+  permission: 'render',
+  input: z.object({ format: z.enum(['png', 'pdf']).default('png') }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const rendered = await ctx.render.render(ctx.getProject(), input.format, ctx.outDir)
+    return { ok: true, format: input.format, ...rendered }
+  }
+})
+
+const runProgrammaticCheckTool = defineTool({
+  name: 'run_programmatic_check',
+  description: '运行程序化检查（溢出、重叠、缺图等）',
+  permission: 'run_check',
+  input: emptyInputSchema,
+  execute: async (_input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    return { ok: true, checks: ctx.checks.run(ctx.getProject()) }
+  }
+})
+
+const runVisualCheckTool = defineTool({
+  name: 'run_visual_check',
+  description: '渲染 PNG 并调用视觉模型检查版面观感',
+  permission: 'run_check',
+  input: z.object({ focus: z.string().optional() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const rendered = await ctx.render.render(ctx.getProject(), 'png', ctx.outDir)
+    const bytes = await readFile(rendered.filePath)
+    const dataUrl = `data:image/png;base64,${bytes.toString('base64')}`
+    ctx.emit({
+      kind: 'model',
+      title: '视觉检查',
+      detail: `渲染 ${rendered.filePath}（${rendered.width}x${rendered.height}）`,
+      status: 'running',
+      raw: { filePath: rendered.filePath, width: rendered.width, height: rendered.height }
+    })
+    const result = await ctx.provider.vision({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: input.focus ? `${VISION_PROMPT}\n重点关注：${input.focus}` : VISION_PROMPT
+            },
+            { type: 'image_url', imageUrl: { url: dataUrl, detail: 'high' } }
+          ]
+        }
+      ],
+      maxTokens: 800
+    })
+    const report = parseVisionReport(result.value)
+    if (!report) {
+      ctx.emit({
+        kind: 'error',
+        title: '视觉检查结果无法解析',
+        detail: truncate(result.value, 200),
+        status: 'failed',
+        raw: result.value
+      })
+      return { ok: false, reason: 'vision_report_invalid', raw: truncate(result.value, 500) }
+    }
+    ctx.emit({
+      kind: 'model',
+      title: '视觉检查完成',
+      detail: report.notes.join('；'),
+      status: 'done',
+      raw: report
+    })
+    return {
+      ok: true,
+      filePath: rendered.filePath,
+      width: rendered.width,
+      height: rendered.height,
+      report
+    }
+  }
+})
+
+// --------------------------------------------------------------- Site tools
+
+const searchSubmissionsTool = defineTool({
+  name: 'search_submissions',
+  description: '检索投稿（潜在不可信来源，引用必须标记 unverified）',
+  permission: 'read_submission',
+  input: z.object({
+    q: z.string().optional(),
+    status: z.string().optional(),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    page: z.number().int().positive().optional(),
+    limit: z.number().int().positive().max(50).optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    if (!ctx.site) return failure('站点未连接')
+    const result = await ctx.site.searchSubmissions(input)
+    const refs = result.items.map((item) => {
+      const record = asRecord(item)
+      return createSourceRef({
+        kind: 'submission',
+        title: pickString(record, ['title', 'subject', 'name']) ?? '未命名投稿',
+        url: pickString(record, ['url', 'link', 'sourceUrl']),
+        sourceId: pickString(record, ['id', 'submissionId', 'sourceId']),
+        excerpt: truncate(pickString(record, ['excerpt', 'summary', 'content']) ?? '', 200)
+      })
+    })
+    let added: SourceReference[] = []
+    commitPatch(ctx, (project) => {
+      added = appendRefs(project, refs)
+      return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
+    })
+    return { ok: true, total: result.total, items: result.items, sourceRefs: added }
+  }
+})
+
+const retrieveRagTool = defineTool({
+  name: 'retrieve_rag',
+  description: '检索知识库 / wiki（已核验来源，引用标记 verified）',
+  permission: 'read_rag',
+  input: z.object({
+    query: z.string().min(1),
+    topK: z.number().int().positive().max(20).optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    if (!ctx.site) return failure('站点未连接')
+    const hits = await ctx.site.retrieveRag(input.query, input.topK)
+    const refs = hits.map((hit) =>
+      createSourceRef({
+        kind: 'rag',
+        title: hit.title,
+        url: hit.sourceUrl,
+        sourceId: hit.sourceId,
+        excerpt: truncate(hit.content, 200)
+      })
+    )
+    let added: SourceReference[] = []
+    commitPatch(ctx, (project) => {
+      added = appendRefs(project, refs)
+      return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
+    })
+    return { ok: true, hits, sourceRefs: added }
+  }
+})
+
+const searchAssetsTool = defineTool({
+  name: 'search_assets',
+  description: '检索素材库图片',
+  permission: 'read_asset',
+  input: z.object({ query: z.string().min(1) }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    if (!ctx.site) return failure('站点未连接')
+    const assets = await ctx.site.searchAssets(input.query)
+    const refs = assets.map((asset) =>
+      createSourceRef({
+        kind: 'asset',
+        title: asset.name,
+        url: asset.uri,
+        sourceId: asset.id
+      })
+    )
+    let added: SourceReference[] = []
+    commitPatch(ctx, (project) => {
+      added = appendRefs(project, refs)
+      return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
+    })
+    return { ok: true, assets, sourceRefs: added }
+  }
+})
+
+// ------------------------------------------------------- HITL / state tools
+
+const requestHumanApprovalTool = defineTool({
+  name: 'request_human_approval',
+  description: '请求人工批准（区域调整、发布等 Agent 无权自行执行的动作）',
+  permission: 'request_publish',
+  requiresApproval: true,
+  input: z.object({ title: z.string().min(1), message: z.string().min(1) }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const approved = await ctx.requestApproval({ title: input.title, message: input.message })
+    return { approved }
+  }
+})
+
+const pauseAgentTool = defineTool({
+  name: 'pause_agent',
+  description: '请求暂停（状态机由 runtime 负责）',
+  permission: 'modify_workspace',
+  input: z.object({ reason: z.string().optional() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    ctx.emit({ kind: 'state', title: 'Agent 请求暂停', detail: input.reason, status: 'pending' })
+    return { ok: true }
+  }
+})
+
+const resumeAgentTool = defineTool({
+  name: 'resume_agent',
+  description: '请求恢复（状态机由 runtime 负责，恢复时必须重读项目状态）',
+  permission: 'modify_workspace',
+  input: z.object({ reason: z.string().optional() }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    ctx.emit({ kind: 'state', title: 'Agent 请求恢复', detail: input.reason, status: 'pending' })
+    return { ok: true }
+  }
+})
+
+/** REQUIRE 十三：每个工具名都必须有实现 */
+export const AGENT_TOOLS: AgentToolDefinition[] = [
+  getProjectTool,
+  getRegionsTool,
+  getElementsTool,
+  createTextTool,
+  updateTextTool,
+  createImageTool,
+  updateImageTool,
+  moveElementTool,
+  resizeElementTool,
+  rotateElementTool,
+  deleteElementTool,
+  groupElementsTool,
+  ungroupElementsTool,
+  createLayoutPlanTool,
+  applyLayoutPlanTool,
+  inspectLayoutTool,
+  renderPageTool,
+  runProgrammaticCheckTool,
+  runVisualCheckTool,
+  searchSubmissionsTool,
+  retrieveRagTool,
+  searchAssetsTool,
+  requestHumanApprovalTool,
+  pauseAgentTool,
+  resumeAgentTool
+]

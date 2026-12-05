@@ -7,12 +7,7 @@ export interface Box {
   height: number
 }
 
-export function toBox(target: {
-  x: number
-  y: number
-  width: number
-  height: number
-}): Box {
+export function toBox(target: { x: number; y: number; width: number; height: number }): Box {
   return { x: target.x, y: target.y, width: target.width, height: target.height }
 }
 

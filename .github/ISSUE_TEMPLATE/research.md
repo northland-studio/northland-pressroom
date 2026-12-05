@@ -1,8 +1,8 @@
 ---
 name: Research 调研
 about: 需要先调研再决策的问题
-title: "[Research] "
-labels: ["research"]
+title: '[Research] '
+labels: ['research']
 ---
 
 ## 调研问题

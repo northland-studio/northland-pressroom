@@ -47,6 +47,6 @@ PR 必须说明：What changed / Why / How tested / Potential risks / Screenshot
 - Renderer 不得获得不必要的 Node.js 权限；跨进程能力一律走 preload 白名单 IPC。
 - Agent 不得通过模拟鼠标点击排版，只能调用结构化 Layout API。
 - Agent 不得输出整页 HTML 覆盖版面。
-- 不得把 API Key、OAuth Secret、用户数据提交到仓库或 CI artifact。
+- 不得把 API Key、令牌、用户数据提交到仓库或 CI artifact。
 - 不得静默吞掉错误；Tool 失败必须记录 tool / error / input / timestamp / retryCount / resolution。
 - 正式 Wiki 知识与投稿素材不得混入同一检索库。

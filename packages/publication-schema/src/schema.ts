@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
-export const regionTypeSchema = z.enum(['agent_workspace', 'static', 'program_field', 'human_locked'])
+export const regionTypeSchema = z.enum([
+  'agent_workspace',
+  'static',
+  'program_field',
+  'human_locked'
+])
 
 export const elementTypeSchema = z.enum([
   'Text',
@@ -134,6 +139,9 @@ export const metadataSchema = z.object({
   publisher: z.string().optional(),
   status: publicationStatusSchema,
   version: z.number().int().min(1),
+  publishedPostId: z.number().int().positive().optional(),
+  publishedAt: z.string().optional(),
+  publishedImageUrl: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 })
@@ -146,17 +154,23 @@ export const agentStateSchema = z.object({
   updatedAt: z.string()
 })
 
+export const projectSnapshotSchema = z.object({
+  elements: z.array(elementSchema),
+  regions: z.array(regionSchema)
+})
+
 export const historyEntrySchema = z.object({
   id: z.string().min(1),
   at: z.string(),
   source: historySourceSchema,
   label: z.string(),
-  before: z.array(elementSchema),
-  after: z.array(elementSchema)
+  before: projectSnapshotSchema,
+  after: projectSnapshotSchema
 })
 
 export const projectHistorySchema = z.object({
-  entries: z.array(historyEntrySchema)
+  entries: z.array(historyEntrySchema),
+  cursor: z.number().int().min(-1)
 })
 
 export const checkResultSchema = z.object({

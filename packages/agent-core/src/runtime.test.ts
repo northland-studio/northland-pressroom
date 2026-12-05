@@ -1,0 +1,304 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AGENT_TOOLS } from '@pressroom/agent-tools'
+import type { AgentToolDefinition, ToolContext, ToolEvent } from '@pressroom/agent-tools'
+import type {
+  GenerateStructuredOptions,
+  ModelProvider,
+  ModelResult,
+  TextMessage
+} from '@pressroom/model-provider'
+import { addElement, createEmptyProject } from '@pressroom/publication-schema'
+import type { OperationResult, PublicationElement } from '@pressroom/publication-schema'
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { DEFAULT_BUDGET } from './run'
+import type { AgentBudget } from './run'
+import { AgentRuntime } from './runtime'
+import type { AgentTimelineEvent } from './runtime'
+
+interface ScriptedAction {
+  thought: string
+  step: string
+  tool: string
+  input: unknown
+  done: boolean
+}
+
+function createProvider(actions: ScriptedAction[]) {
+  const calls: TextMessage[][] = []
+  let index = 0
+  const provider: ModelProvider = {
+    id: 'scripted',
+    textModel: 'scripted-text',
+    visionModel: 'scripted-vision',
+    generateText: async () => ({ value: '', usage: { durationMs: 0, model: 'scripted-text' } }),
+    async generateStructured<T>(options: GenerateStructuredOptions<T>): Promise<ModelResult<T>> {
+      const action = actions[Math.min(index, actions.length - 1)]
+      index += 1
+      calls.push(options.messages)
+      if (!action) throw new Error('脚本为空')
+      // 用 runtime 自己的 schema 校验脚本动作，保证契约一致
+      return {
+        value: options.schema.parse(action),
+        usage: { durationMs: 1, model: 'scripted-text', promptTokens: 10, completionTokens: 5 }
+      }
+    },
+    vision: async () => ({
+      value: JSON.stringify({ crowded: false, notes: [] }),
+      usage: { durationMs: 1, model: 'scripted-vision' }
+    })
+  }
+  return { provider, calls }
+}
+
+function createHarness(budget: AgentBudget = DEFAULT_BUDGET) {
+  const project = createEmptyProject({ publicationType: 'newspaper', title: '测试刊' })
+  project.regions.push({
+    id: 'r_agent',
+    type: 'agent_workspace',
+    name: '工作区',
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+    locked: false
+  })
+
+  let current = project
+  const events: ToolEvent[] = []
+  const timeline: AgentTimelineEvent[] = []
+  const harness = {
+    events,
+    timeline,
+    onCommit: undefined as (() => void) | undefined,
+    getProject: () => current,
+    commit: (result: OperationResult) => {
+      if (result.changed) current = result.project
+      harness.onCommit?.()
+    },
+    ctx: undefined as unknown as ToolContext
+  }
+  harness.ctx = {
+    getProject: harness.getProject,
+    commit: harness.commit,
+    checks: { run: () => [] },
+    render: {
+      buildDocument: (target) => ({
+        html: '<html></html>',
+        width: target.canvas.width,
+        height: target.canvas.height
+      }),
+      render: async (target) => ({
+        filePath: join(tmpdir(), 'never-rendered.png'),
+        width: target.canvas.width,
+        height: target.canvas.height,
+        bytes: 0
+      })
+    },
+    provider: {
+      id: 'ctx-fake',
+      textModel: 'ctx-text',
+      visionModel: 'ctx-vision',
+      generateText: async () => ({ value: '', usage: { durationMs: 0, model: 'ctx-text' } }),
+      generateStructured: async () => {
+        throw new Error('未使用')
+      },
+      vision: async () => ({ value: '{}', usage: { durationMs: 0, model: 'ctx-vision' } })
+    },
+    site: null,
+    requestApproval: async () => {
+      throw new Error('审批必须由 runtime 接管')
+    },
+    emit: (event) => events.push(event),
+    budget,
+    shouldStop: () => false,
+    outDir: tmpdir()
+  }
+  return harness
+}
+
+async function waitFor<T>(read: () => T | undefined, timeoutMs = 2000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = read()
+    if (value !== undefined) return value
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error('等待超时')
+}
+
+function manualElement(id: string): PublicationElement {
+  return {
+    id,
+    type: 'Text',
+    x: 0,
+    y: 0,
+    width: 400,
+    height: 80,
+    rotation: 0,
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    content: '人工编辑',
+    style: {},
+    regionId: 'r_agent',
+    sourceRef: null
+  }
+}
+
+describe('AgentRuntime', () => {
+  it('创建文本元素后结束运行', async () => {
+    const harness = createHarness()
+    const { provider } = createProvider([
+      {
+        thought: '先放标题',
+        step: '版面执行',
+        tool: 'create_text',
+        input: { regionId: 'r_agent', text: '头版标题' },
+        done: false
+      },
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    const run = await runtime.start('完成头版')
+
+    expect(run.status).toBe('completed')
+    expect(runtime.status).toBe('completed')
+    expect(run.toolCalls).toHaveLength(1)
+    expect(run.toolCalls[0]?.tool).toBe('create_text')
+    expect(run.toolCalls[0]?.error).toBeUndefined()
+    expect(run.completedAt).toBeDefined()
+    expect(run.finalChanges).toContain('新建 Text 元素')
+    expect(harness.getProject().elements).toHaveLength(1)
+  })
+
+  it('暂停后不再发起新的 Tool Call，恢复时重读项目状态', async () => {
+    const harness = createHarness()
+    const { provider, calls } = createProvider([
+      {
+        thought: '先放标题',
+        step: '版面执行',
+        tool: 'create_text',
+        input: { regionId: 'r_agent', text: '头版标题' },
+        done: false
+      },
+      {
+        thought: '再放正文',
+        step: '版面执行',
+        tool: 'create_text',
+        input: { regionId: 'r_agent', text: '正文' },
+        done: false
+      },
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+    let pausedOnce = false
+    harness.onCommit = () => {
+      if (pausedOnce) return
+      pausedOnce = true
+      runtime.pause()
+    }
+
+    const paused = await runtime.start('完成头版')
+
+    expect(paused.status).toBe('paused')
+    expect(runtime.status).toBe('paused')
+    expect(paused.toolCalls).toHaveLength(1)
+    expect(harness.getProject().elements).toHaveLength(1)
+
+    // 人工接管期间直接编辑项目，属于合法状态变更
+    harness.commit(addElement(harness.getProject(), manualElement('el_human_edit'), 'manual'))
+    const beforeResume = calls.length
+
+    const resumed = await runtime.resume()
+
+    expect(resumed.status).toBe('completed')
+    expect(resumed.toolCalls).toHaveLength(2)
+    expect(JSON.stringify(calls[beforeResume])).toContain('el_human_edit')
+    expect(harness.getProject().elements).toHaveLength(3)
+  })
+
+  it('工具报错重试到 retryLimit 后升级为人工介入', async () => {
+    const harness = createHarness({ ...DEFAULT_BUDGET, retryLimit: 2 })
+    let executions = 0
+    const failing: AgentToolDefinition = {
+      name: 'get_project',
+      description: '总是失败',
+      input: z.object({}),
+      permission: 'modify_workspace',
+      execute: async () => {
+        executions += 1
+        throw new Error('boom')
+      }
+    }
+    const { provider } = createProvider([
+      { thought: '读取项目', step: '信息收集', tool: 'get_project', input: {}, done: false },
+      { thought: '放弃', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({
+      provider,
+      tools: [failing],
+      ctx: harness.ctx,
+      onEvent: (event) => harness.timeline.push(event)
+    })
+
+    const run = await runtime.start('测试错误处理')
+
+    expect(executions).toBe(3)
+    expect(run.toolCalls).toHaveLength(1)
+    expect(run.toolCalls[0]?.retryCount).toBe(2)
+    expect(run.toolCalls[0]?.resolution).toBe('human_intervention')
+    expect(run.errors).toHaveLength(1)
+    expect(harness.timeline.some((event) => event.kind === 'error')).toBe(true)
+    expect(run.status).toBe('completed')
+  })
+
+  it('maxSteps 耗尽时结束运行', async () => {
+    const harness = createHarness({ ...DEFAULT_BUDGET, maxSteps: 1 })
+    const { provider } = createProvider([
+      { thought: '读取项目', step: '信息收集', tool: 'get_project', input: {}, done: false }
+    ])
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    const run = await runtime.start('测试预算')
+
+    expect(run.status).toBe('completed')
+    expect(run.toolCalls).toHaveLength(1)
+    expect(run.steps.some((step) => step.title.includes('maxSteps'))).toBe(true)
+  })
+
+  it('等待批准时进入 waiting_human，approve 后继续执行', async () => {
+    const harness = createHarness()
+    harness.commit(addElement(harness.getProject(), manualElement('el_x'), 'manual'))
+    const { provider } = createProvider([
+      {
+        thought: '删除元素',
+        step: '版面执行',
+        tool: 'delete_element',
+        input: { elementId: 'el_x' },
+        done: false
+      },
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({
+      provider,
+      tools: AGENT_TOOLS,
+      ctx: harness.ctx,
+      onEvent: (event) => harness.timeline.push(event)
+    })
+
+    const pending = runtime.start('删除元素')
+    const approval = await waitFor(() =>
+      harness.timeline.find((event) => event.kind === 'approval' && event.status === 'pending')
+    )
+    expect(runtime.status).toBe('waiting_human')
+    runtime.approve((approval.raw as { id: string }).id, true)
+
+    const run = await pending
+    expect(run.status).toBe('completed')
+    expect(harness.getProject().elements).toHaveLength(0)
+    expect(run.humanInterventions.some((item) => item.action === 'approved')).toBe(true)
+  })
+})

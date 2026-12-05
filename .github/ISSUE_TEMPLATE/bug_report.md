@@ -1,8 +1,8 @@
 ---
 name: Bug 报告
 about: 功能不符合预期或出现错误
-title: "[Bug] "
-labels: ["bug"]
+title: '[Bug] '
+labels: ['bug']
 ---
 
 ## 现象

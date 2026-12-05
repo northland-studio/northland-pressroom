@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches: [main, 'xuanjian-version']
+  pull_request:
+    branches: [main, 'xuanjian-version']
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  electron:
+    name: Package Electron (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build renderer + main + preload
+        run: pnpm --filter @pressroom/desktop build
+
+      - name: Package Electron
+        run: pnpm --filter @pressroom/desktop package
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pressroom-windows-unpacked
+          path: apps/desktop/release/win-unpacked
+          if-no-files-found: error
+          retention-days: 7

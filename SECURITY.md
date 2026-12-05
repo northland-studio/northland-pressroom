@@ -3,15 +3,8 @@
 ## 密钥与凭据
 
 - 模型 API Key 使用 Electron 安全存储（系统凭据管理器），不写 git、日志、项目文件、普通 config JSON，不上传服务器。
-- OAuth 令牌只放内存或系统凭据管理器，禁止明文写配置文件。
 - `.env` 仅用于开发环境，生产构建不得依赖 `.env`。
 - GitHub Actions 如需密钥，一律使用 Actions Secrets，禁止写进 workflow YAML 或源码。
-
-## 认证
-
-- 站点登录使用 OAuth 2.0 公共客户端 + PKCE（S256），`state` 必须校验。
-- `redirect_uri` 严格全等匹配白名单。
-- 权限继承站点体系，不自建用户体系、不复制用户数据。
 
 ## 数据边界
 

@@ -33,7 +33,7 @@ export function createEmptyProject(input: CreateProjectInput): PublicationProjec
     },
     sourceRefs: [],
     agentState: { status: 'idle', updatedAt: at },
-    history: { entries: [] },
+    history: { entries: [], cursor: -1 },
     checks: [],
     createdAt: at,
     updatedAt: at

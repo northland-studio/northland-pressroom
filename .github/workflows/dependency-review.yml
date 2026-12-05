@@ -10,6 +10,9 @@ permissions:
 jobs:
   dependency-review:
     runs-on: ubuntu-latest
+    # 依赖图（Dependency graph）需在仓库/组织安全设置中启用；未启用时本作业无法运行，
+    # 因此不阻断合并，但仍会在启用后自动生效。
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
