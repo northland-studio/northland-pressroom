@@ -1,9 +1,10 @@
-import { AgentRuntime, DEFAULT_BUDGET, type AgentTimelineEvent } from '@pressroom/agent-core'
+import { AgentRuntime, type AgentTimelineEvent } from '@pressroom/agent-core'
 import { AGENT_TOOLS, type SiteBridge, type ToolContext } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { DeepSeekProvider, type ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
+import type { AppSettings } from '../shared/settings'
 import { getModelApiKey } from './secure-store'
 import { inlineLocalImages } from './asset-inline'
 import type { SiteSession } from './site-session'
@@ -11,6 +12,8 @@ import type { SiteSession } from './site-session'
 export interface AgentHostDeps {
   site: SiteSession
   outDir: string
+  /** 每次启动都重新读取设置：模型与预算以设置页为准 */
+  getSettings: () => Promise<AppSettings>
   emit: (event: AgentTimelineEvent) => void
   emitProject: (project: PublicationProject) => void
 }
@@ -45,11 +48,19 @@ export class AgentHost {
     if (!apiKey) throw new Error('请先配置 DeepSeek API Key')
 
     this.project = project
-    const provider = new DeepSeekProvider({ apiKey })
+    const settings = await this.deps.getSettings()
+    const provider = new DeepSeekProvider({
+      apiKey,
+      textModel: settings.model.textModel,
+      visionModel: settings.model.visionModel,
+      thinking: settings.model.thinking,
+      reasoningEffort: settings.model.reasoningEffort,
+      structuredRepairAttempts: settings.model.structuredRepairAttempts
+    })
     this.runtime = new AgentRuntime({
       provider,
       tools: AGENT_TOOLS,
-      ctx: this.buildContext(provider),
+      ctx: this.buildContext(provider, settings),
       onEvent: this.deps.emit
     })
 
@@ -110,7 +121,7 @@ export class AgentHost {
 
   // ------------------------------------------------------------------ 内部
 
-  private buildContext(provider: ModelProvider): ToolContext {
+  private buildContext(provider: ModelProvider, settings: AppSettings): ToolContext {
     const site: SiteBridge = {
       searchSubmissions: async (query) => {
         const page = await this.deps.site.searchSubmissions(query)
@@ -156,7 +167,7 @@ export class AgentHost {
       site,
       requestApproval: async () => false,
       emit: () => undefined,
-      budget: DEFAULT_BUDGET,
+      budget: settings.agent,
       shouldStop: () => false,
       outDir: this.deps.outDir
     }

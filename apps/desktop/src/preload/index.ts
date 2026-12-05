@@ -27,7 +27,10 @@ const api: PressroomApi = {
   settings: {
     getProviderConfig: () => ipcRenderer.invoke(IPC.settingsGetProvider),
     setApiKey: (apiKey) => ipcRenderer.invoke(IPC.settingsSetApiKey, apiKey),
-    clearApiKey: () => ipcRenderer.invoke(IPC.settingsClearApiKey)
+    clearApiKey: () => ipcRenderer.invoke(IPC.settingsClearApiKey),
+    get: () => ipcRenderer.invoke(IPC.settingsGet),
+    set: (patch) => ipcRenderer.invoke(IPC.settingsSet, patch),
+    reset: () => ipcRenderer.invoke(IPC.settingsReset)
   },
   agent: {
     start: (project, goal) => ipcRenderer.invoke(IPC.agentStart, project, goal),
@@ -55,6 +58,8 @@ const api: PressroomApi = {
     login: () => ipcRenderer.invoke(IPC.siteLogin),
     logout: () => ipcRenderer.invoke(IPC.siteLogout),
     getUser: () => ipcRenderer.invoke(IPC.siteGetUser),
+    getMember: () => ipcRenderer.invoke(IPC.siteGetMember),
+    session: () => ipcRenderer.invoke(IPC.siteSession),
     searchSubmissions: (query) => ipcRenderer.invoke(IPC.siteSearchSubmissions, query),
     retrieveRag: (query, topK) => ipcRenderer.invoke(IPC.siteRetrieveRag, query, topK),
     uploadFile: (filePath, filename) => ipcRenderer.invoke(IPC.siteUploadFile, filePath, filename),

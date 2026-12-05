@@ -1,11 +1,25 @@
 import type { CheckResult, PublicationProject } from '@pressroom/publication-schema'
-import type { RagResult, SiteUser, SubmissionPage, SubmissionQuery } from '@pressroom/site-xuanjian'
+import type {
+  MemberStatus,
+  RagResult,
+  SiteUser,
+  SubmissionPage,
+  SubmissionQuery
+} from '@pressroom/site-xuanjian'
+import type { AppSettings } from './settings'
 
 export interface ProviderConfig {
   provider: string
   textModel: string
   visionModel: string
   hasApiKey: boolean
+}
+
+/** 站点会话概况（不含任何令牌） */
+export interface SiteSessionInfo {
+  loggedIn: boolean
+  scope?: string
+  expiresAt?: number
 }
 
 export interface ImportedImage {
@@ -75,6 +89,9 @@ export interface PressroomApi {
     getProviderConfig(): Promise<ProviderConfig>
     setApiKey(apiKey: string): Promise<void>
     clearApiKey(): Promise<void>
+    get(): Promise<AppSettings>
+    set(patch: Partial<AppSettings>): Promise<AppSettings>
+    reset(): Promise<AppSettings>
   }
   agent: {
     start(project: PublicationProject, goal: string): Promise<{ runId: string }>
@@ -100,6 +117,9 @@ export interface PressroomApi {
     login(): Promise<SiteUser>
     logout(): Promise<void>
     getUser(): Promise<SiteUser | null>
+    getMember(): Promise<MemberStatus | null>
+    /** 令牌概况：scope 与过期时间，不含令牌本身 */
+    session(): Promise<SiteSessionInfo>
     searchSubmissions(query: SubmissionQuery): Promise<SubmissionPage>
     retrieveRag(query: string, topK?: number): Promise<RagResult[]>
     uploadFile(filePath: string, filename: string): Promise<{ url: string }>
@@ -141,6 +161,9 @@ export const IPC = {
   settingsGetProvider: 'settings:get-provider',
   settingsSetApiKey: 'settings:set-api-key',
   settingsClearApiKey: 'settings:clear-api-key',
+  settingsGet: 'settings:get',
+  settingsSet: 'settings:set',
+  settingsReset: 'settings:reset',
   agentStart: 'agent:start',
   agentPause: 'agent:pause',
   agentResume: 'agent:resume',
@@ -154,6 +177,8 @@ export const IPC = {
   siteLogin: 'site:login',
   siteLogout: 'site:logout',
   siteGetUser: 'site:get-user',
+  siteGetMember: 'site:get-member',
+  siteSession: 'site:session',
   siteSearchSubmissions: 'site:search-submissions',
   siteRetrieveRag: 'site:retrieve-rag',
   siteUploadFile: 'site:upload-file',

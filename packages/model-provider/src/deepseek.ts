@@ -14,6 +14,12 @@ export interface DeepSeekProviderOptions {
   baseUrl?: string
   textModel?: string
   visionModel?: string
+  /** 思考模式（官方默认开启，这里显式声明） */
+  thinking?: boolean
+  /** 思考强度：low / high / max（官方默认 high） */
+  reasoningEffort?: 'low' | 'high' | 'max'
+  /** 结构化输出失败后的定向修复次数（不含首次生成） */
+  structuredRepairAttempts?: number
   fetchImpl?: typeof fetch
   timeoutMs?: number
 }
@@ -49,9 +55,11 @@ interface RequestSignal {
 }
 
 const DEFAULT_BASE_URL = 'https://api.deepseek.com'
-const DEFAULT_TEXT_MODEL = 'deepseek-chat'
+/** 官方当前目录：deepseek-flash（= DeepSeek-V4.1-Flash，原生视觉）与 deepseek-v4-pro */
+const DEFAULT_TEXT_MODEL = 'deepseek-flash'
 const DEFAULT_VISION_MODEL = 'deepseek-flash'
 const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_REPAIR_ATTEMPTS = 3
 const MAX_ERROR_BODY_LENGTH = 500
 const JSON_INSTRUCTION = '请只输出一个 JSON 对象，不要输出解释性文字或 Markdown 代码块。'
 
@@ -64,12 +72,18 @@ export class DeepSeekProvider implements ModelProvider {
   private readonly baseUrl: string
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
+  private readonly thinking: boolean
+  private readonly reasoningEffort: 'low' | 'high' | 'max'
+  private readonly repairAttempts: number
 
   constructor(options: DeepSeekProviderOptions) {
     this.apiKey = options.apiKey
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
     this.textModel = options.textModel ?? DEFAULT_TEXT_MODEL
     this.visionModel = options.visionModel ?? DEFAULT_VISION_MODEL
+    this.thinking = options.thinking ?? true
+    this.reasoningEffort = options.reasoningEffort ?? 'low'
+    this.repairAttempts = Math.max(0, options.structuredRepairAttempts ?? DEFAULT_REPAIR_ATTEMPTS)
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   }
@@ -93,7 +107,7 @@ export class DeepSeekProvider implements ModelProvider {
     let messages = baseMessages
     let issues: string[] = []
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt <= this.repairAttempts; attempt++) {
       const completion = await this.chatCompletion({
         model: this.textModel,
         messages,
@@ -125,7 +139,9 @@ export class DeepSeekProvider implements ModelProvider {
       ]
     }
 
-    throw new Error(`DeepSeek 结构化输出校验失败（已重试 1 次）：${issues.join('；')}`)
+    throw new Error(
+      `DeepSeek 结构化输出校验失败（已定向修复 ${this.repairAttempts} 次）：${issues.join('；')}`
+    )
   }
 
   async vision(options: VisionOptions): Promise<ModelResult<string>> {
@@ -142,7 +158,14 @@ export class DeepSeekProvider implements ModelProvider {
 
   private async chatCompletion(request: ChatCompletionRequest): Promise<ChatCompletionResult> {
     const body: Record<string, unknown> = { model: request.model, messages: request.messages }
-    if (request.temperature !== undefined) body['temperature'] = request.temperature
+    if (this.thinking) {
+      // 思考模式：显式开启 + 指定强度；此模式下 temperature 等采样参数无效（官方说明）
+      body['thinking'] = { type: 'enabled' }
+      body['reasoning_effort'] = this.reasoningEffort
+    } else {
+      body['thinking'] = { type: 'disabled' }
+      if (request.temperature !== undefined) body['temperature'] = request.temperature
+    }
     if (request.maxTokens !== undefined) body['max_tokens'] = request.maxTokens
     if (request.responseFormat !== undefined) body['response_format'] = request.responseFormat
 

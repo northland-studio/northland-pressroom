@@ -1,4 +1,4 @@
-import { Copy, Minus, Square, X } from 'lucide-react'
+import { Copy, Minus, Settings, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { PANELS, WORKSPACES, type PanelId, type WorkspaceId } from '../lib/workspace'
 import { useWorkbench } from '../store/workbench'
@@ -53,6 +53,7 @@ export default function TitleBar(): JSX.Element {
   const publishIssue = useWorkbench((s) => s.publishIssue)
   const unpublishIssue = useWorkbench((s) => s.unpublishIssue)
   const insertImagesFromDialog = useWorkbench((s) => s.insertImagesFromDialog)
+  const setSettingsOpen = useWorkbench((s) => s.setSettingsOpen)
 
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [maximized, setMaximized] = useState(false)
@@ -148,6 +149,12 @@ export default function TitleBar(): JSX.Element {
           shortcut: 'Delete',
           disabled: selection.length === 0,
           action: call(deleteSelected)
+        },
+        { separator: true },
+        {
+          label: '设置…',
+          shortcut: 'Ctrl+,',
+          action: call(() => setSettingsOpen(true))
         }
       ]
     },
@@ -339,6 +346,9 @@ export default function TitleBar(): JSX.Element {
       </div>
 
       <div className="window-controls">
+        <button className="gear-btn" title="设置" onClick={() => setSettingsOpen(true)}>
+          <Settings size={14} />
+        </button>
         <button title="最小化" onClick={() => void window.pressroom.window.minimize()}>
           <Minus size={14} />
         </button>

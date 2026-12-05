@@ -70,7 +70,7 @@ describe('DeepSeekProvider', () => {
     expect(result.value).toBe('你好，北域')
     expect(result.usage.promptTokens).toBe(12)
     expect(result.usage.completionTokens).toBe(7)
-    expect(result.usage.model).toBe('deepseek-chat')
+    expect(result.usage.model).toBe('deepseek-flash')
     expect(result.usage.durationMs).toBeGreaterThanOrEqual(0)
     expect(provider.id).toBe('deepseek')
 
@@ -79,9 +79,30 @@ describe('DeepSeekProvider', () => {
     expect(request?.url).toBe('https://api.deepseek.com/chat/completions')
     expect(request?.authorization).toBe(`Bearer ${API_KEY}`)
     expect(request?.contentType).toBe('application/json')
-    expect(request?.body['model']).toBe('deepseek-chat')
-    expect(request?.body['temperature']).toBe(0.2)
+    expect(request?.body['model']).toBe('deepseek-flash')
     expect(request?.body['max_tokens']).toBe(64)
+    // 思考模式默认开启：显式声明 thinking + reasoning_effort，且此模式下 temperature 无效
+    expect(request?.body['thinking']).toEqual({ type: 'enabled' })
+    expect(request?.body['reasoning_effort']).toBe('low')
+    expect(request?.body['temperature']).toBeUndefined()
+  })
+
+  it('关闭思考模式后才发送 temperature', async () => {
+    const { fetchImpl, requests } = createFetch([completion('你好')])
+    const provider = new DeepSeekProvider({
+      apiKey: API_KEY,
+      fetchImpl,
+      thinking: false
+    })
+
+    await provider.generateText({
+      messages: [{ role: 'user', content: '写一句问候' }],
+      temperature: 0.2
+    })
+
+    expect(requests[0]?.body['thinking']).toEqual({ type: 'disabled' })
+    expect(requests[0]?.body['reasoning_effort']).toBeUndefined()
+    expect(requests[0]?.body['temperature']).toBe(0.2)
   })
 
   it('generateStructured 解析 ```json 围栏并通过 zod 校验', async () => {
@@ -100,12 +121,16 @@ describe('DeepSeekProvider', () => {
     expect(requests[0]?.body['response_format']).toEqual({ type: 'json_object' })
   })
 
-  it('结构化校验失败时只重试一次，随后抛出错误', async () => {
+  it('结构化校验失败时按配置的次数定向修复，随后抛出错误', async () => {
     const { fetchImpl, requests } = createFetch([
       completion('{"title":"北域周报","words":"很多"}'),
       completion('{"title":"北域周报","words":"还是很多"}')
     ])
-    const provider = new DeepSeekProvider({ apiKey: API_KEY, fetchImpl })
+    const provider = new DeepSeekProvider({
+      apiKey: API_KEY,
+      fetchImpl,
+      structuredRepairAttempts: 1
+    })
 
     const error = await expectRejection(
       provider.generateStructured({ messages: [{ role: 'user', content: '生成标题' }], schema })
@@ -113,6 +138,7 @@ describe('DeepSeekProvider', () => {
 
     expect(error).toBeInstanceOf(Error)
     expect(error.message).toContain('校验失败')
+    expect(error.message).toContain('已定向修复 1 次')
     expect(requests).toHaveLength(2)
 
     const retryMessages = requests[1]?.body['messages'] as Array<{ role: string; content: string }>

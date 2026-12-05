@@ -24,7 +24,14 @@ export default function StatusBar(): JSX.Element {
         <span className={`dot ${hasApiKey ? 'ok' : ''}`} />
         {hasApiKey ? '模型已配置' : '未配置模型 Key'}
       </span>
-      {siteUser && <span className="item">已登录：{siteUser.nickname}</span>}
+      {siteUser && (
+        <span className="item">
+          {siteUser.avatar && (
+            <img className="avatar" src={siteUser.avatar} alt="" referrerPolicy="no-referrer" />
+          )}
+          已登录：{siteUser.nickname}
+        </span>
+      )}
       <span className="spacer" />
       {project && page && (
         <>

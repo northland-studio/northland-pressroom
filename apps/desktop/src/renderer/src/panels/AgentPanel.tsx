@@ -22,8 +22,7 @@ export default function AgentPanel(): JSX.Element {
   const showToast = useWorkbench((s) => s.showToast)
   const undoAction = useWorkbench((s) => s.undoAction)
   const loadProviderConfig = useWorkbench((s) => s.loadProviderConfig)
-  const saveApiKey = useWorkbench((s) => s.saveApiKey)
-  const [apiKey, setApiKey] = useState('')
+  const setSettingsOpen = useWorkbench((s) => s.setSettingsOpen)
   const [resolved, setResolved] = useState<string[]>([])
 
   useEffect(() => {
@@ -182,21 +181,9 @@ export default function AgentPanel(): JSX.Element {
 
       <div className="field" style={{ marginTop: 8 }}>
         <label>模型 Key</label>
-        <input
-          type="password"
-          placeholder={hasApiKey ? '已配置' : 'DeepSeek API Key'}
-          value={apiKey}
-          onChange={(event) => setApiKey(event.target.value)}
-        />
-        <button
-          className="btn btn-ghost"
-          disabled={apiKey.trim().length === 0}
-          onClick={() => {
-            void saveApiKey(apiKey.trim())
-            setApiKey('')
-          }}
-        >
-          保存
+        <span style={{ flex: 1, color: 'var(--text-3)' }}>{hasApiKey ? '已配置' : '未配置'}</span>
+        <button className="btn btn-ghost" onClick={() => setSettingsOpen(true)}>
+          在设置中配置
         </button>
       </div>
       <div className="empty" style={{ padding: 0 }}>

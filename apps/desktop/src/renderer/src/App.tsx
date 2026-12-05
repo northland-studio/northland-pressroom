@@ -3,6 +3,7 @@ import CanvasView from './components/CanvasView'
 import ControlBar from './components/ControlBar'
 import Dock from './components/Dock'
 import NewProjectDialog from './components/NewProjectDialog'
+import SettingsDialog from './components/SettingsDialog'
 import Splitter from './components/Splitter'
 import StatusBar from './components/StatusBar'
 import TitleBar from './components/TitleBar'
@@ -49,10 +50,20 @@ export default function App(): JSX.Element {
   const toast = useWorkbench((s) => s.toast)
   const layout = useWorkbench((s) => s.layout)
   const applyAgentProject = useWorkbench((s) => s.applyAgentProject)
+  const loadSettings = useWorkbench((s) => s.loadSettings)
+  const loadProviderConfig = useWorkbench((s) => s.loadProviderConfig)
+  const refreshSiteUser = useWorkbench((s) => s.refreshSiteUser)
 
   useEffect(() => {
     return window.pressroom.project.onUpdated(applyAgentProject)
   }, [applyAgentProject])
+
+  // 启动时读取设置、模型 Key 状态与站点登录态
+  useEffect(() => {
+    void loadSettings()
+    void loadProviderConfig()
+    void refreshSiteUser()
+  }, [loadSettings, loadProviderConfig, refreshSiteUser])
 
   // 全局快捷键
   useEffect(() => {
@@ -81,6 +92,11 @@ export default function App(): JSX.Element {
       if (mod && event.key.toLowerCase() === 'o') {
         event.preventDefault()
         void state.openProject()
+        return
+      }
+      if (mod && event.key === ',') {
+        event.preventDefault()
+        state.setSettingsOpen(true)
         return
       }
       if (!typing && !mod) {
@@ -142,6 +158,7 @@ export default function App(): JSX.Element {
 
       <StatusBar />
       <NewProjectDialog />
+      <SettingsDialog />
       {toast && <div className="toast">{toast}</div>}
     </div>
   )

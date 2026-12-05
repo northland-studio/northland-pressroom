@@ -8,20 +8,18 @@ import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderAllPagesPng, renderProject } from '@pressroom/render-engine'
 import type { SubmissionQuery } from '@pressroom/site-xuanjian'
-import { IPC, type ProviderConfig } from '../shared/ipc'
+import { IPC, type ProviderConfig, type SiteSessionInfo } from '../shared/ipc'
+import type { AppSettings } from '../shared/settings'
 import { AgentHost } from './agent-host'
 import { inlineLocalImages } from './asset-inline'
 import { scanSystemFonts } from './font-list'
 import { importImageFromPath, pickAndImportImages, saveClipboardImage } from './image-insert'
 import { loadProjectFile, saveProjectFile } from './project-store'
-import { clearModelApiKey, hasModelApiKey, setModelApiKey } from './secure-store'
+import { clearModelApiKey, getOAuthTokens, hasModelApiKey, setModelApiKey } from './secure-store'
+import { getSettings, resetSettings, setSettings } from './settings-store'
 import { SiteSession } from './site-session'
 
-const DEFAULT_PROVIDER: Omit<ProviderConfig, 'hasApiKey'> = {
-  provider: 'deepseek',
-  textModel: 'deepseek-chat',
-  visionModel: 'deepseek-flash'
-}
+const PROVIDER_ID = 'deepseek'
 
 function emitToRenderer(channel: string, payload: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -134,7 +132,13 @@ export function registerIpcHandlers(): void {
   )
 
   ipcMain.handle(IPC.settingsGetProvider, async (): Promise<ProviderConfig> => {
-    return { ...DEFAULT_PROVIDER, hasApiKey: await hasModelApiKey() }
+    const settings = await getSettings()
+    return {
+      provider: PROVIDER_ID,
+      textModel: settings.model.textModel,
+      visionModel: settings.model.visionModel,
+      hasApiKey: await hasModelApiKey()
+    }
   })
 
   ipcMain.handle(IPC.settingsSetApiKey, async (_event, apiKey: string) => {
@@ -148,12 +152,26 @@ export function registerIpcHandlers(): void {
     await clearModelApiKey()
   })
 
+  ipcMain.handle(IPC.settingsGet, async (): Promise<AppSettings> => getSettings())
+
+  ipcMain.handle(IPC.settingsSet, async (_event, patch: Partial<AppSettings>) =>
+    setSettings(patch ?? {})
+  )
+
+  ipcMain.handle(IPC.settingsReset, async (): Promise<AppSettings> => resetSettings())
+
   const site = new SiteSession()
 
   ipcMain.handle(IPC.siteIsLoggedIn, async () => site.isLoggedIn())
   ipcMain.handle(IPC.siteLogin, async () => site.login())
   ipcMain.handle(IPC.siteLogout, async () => site.logout())
   ipcMain.handle(IPC.siteGetUser, async () => site.getUser())
+  ipcMain.handle(IPC.siteGetMember, async () => site.getMember())
+  ipcMain.handle(IPC.siteSession, async (): Promise<SiteSessionInfo> => {
+    const tokens = await getOAuthTokens()
+    if (!tokens) return { loggedIn: false }
+    return { loggedIn: true, scope: tokens.scope, expiresAt: tokens.expiresAt }
+  })
   ipcMain.handle(IPC.siteSearchSubmissions, async (_event, query: SubmissionQuery) =>
     site.searchSubmissions(query ?? {})
   )
@@ -281,6 +299,7 @@ export function registerIpcHandlers(): void {
   const agent = new AgentHost({
     site,
     outDir: agentOutDir,
+    getSettings,
     emit: (event) => emitToRenderer(IPC.agentEvent, event),
     emitProject: (project) => emitToRenderer(IPC.projectUpdated, project)
   })

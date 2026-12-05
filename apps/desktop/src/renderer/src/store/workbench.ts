@@ -28,6 +28,7 @@ import {
 import { createId, nowIso } from '@pressroom/shared'
 import type { SiteUser, Submission } from '@pressroom/site-xuanjian'
 import type { AgentTimelineEvent, ImportedImage } from '../../../shared/ipc'
+import { DEFAULT_SETTINGS, type AppSettings } from '../../../shared/settings'
 import {
   applyWorkspace,
   defaultLayout,
@@ -80,6 +81,8 @@ interface WorkbenchState {
   submissions: Submission[]
   siteBusy: boolean
   hasApiKey: boolean
+  settings: AppSettings
+  settingsOpen: boolean
   agentRunning: boolean
   tool: Tool
   zoom: number
@@ -105,6 +108,11 @@ interface WorkbenchState {
   applyAgentProject: (project: PublicationProject) => void
   loadProviderConfig: () => Promise<void>
   saveApiKey: (apiKey: string) => Promise<void>
+  clearApiKey: () => Promise<void>
+  loadSettings: () => Promise<void>
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>
+  resetSettings: () => Promise<void>
+  setSettingsOpen: (open: boolean) => void
   setAgentRunning: (running: boolean) => void
   setTool: (tool: Tool) => void
   setZoom: (zoom: number) => void
@@ -178,6 +186,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   submissions: [],
   siteBusy: false,
   hasApiKey: false,
+  settings: DEFAULT_SETTINGS,
+  settingsOpen: false,
   agentRunning: false,
   tool: 'select',
   zoom: 0.3,
@@ -775,6 +785,50 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       get().showToast((error as Error).message)
     }
   },
+
+  clearApiKey: async () => {
+    try {
+      await window.pressroom.settings.clearApiKey()
+      set({ hasApiKey: false })
+      get().showToast('已清除 API Key')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  loadSettings: async () => {
+    try {
+      const settings = await window.pressroom.settings.get()
+      set({ settings })
+      get().setTheme(settings.ui.theme)
+    } catch {
+      set({ settings: DEFAULT_SETTINGS })
+    }
+  },
+
+  saveSettings: async (patch) => {
+    try {
+      const settings = await window.pressroom.settings.set(patch)
+      set({ settings })
+      get().setTheme(settings.ui.theme)
+      get().showToast('设置已保存')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  resetSettings: async () => {
+    try {
+      const settings = await window.pressroom.settings.reset()
+      set({ settings })
+      get().setTheme(settings.ui.theme)
+      get().showToast('已恢复默认设置')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
 
   setAgentRunning: (agentRunning) => set({ agentRunning }),
 
