@@ -7,6 +7,7 @@ import { createEmptyProject, type PublicationProject } from '@pressroom/publicat
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import type { SubmissionQuery } from '@pressroom/site-xuanjian'
 import { IPC, type ProviderConfig } from '../shared/ipc'
+import { AgentHost } from './agent-host'
 import { loadProjectFile, saveProjectFile } from './project-store'
 import { clearModelApiKey, hasModelApiKey, setModelApiKey } from './secure-store'
 import { SiteSession } from './site-session'
@@ -15,12 +16,6 @@ const DEFAULT_PROVIDER: Omit<ProviderConfig, 'hasApiKey'> = {
   provider: 'deepseek',
   textModel: 'deepseek-chat',
   visionModel: 'deepseek-flash'
-}
-
-function notImplemented(channel: string) {
-  return (): never => {
-    throw new Error(`[pressroom] ${channel} 尚未实现`)
-  }
 }
 
 function emitToRenderer(channel: string, payload: unknown): void {
@@ -195,12 +190,25 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.publishUnpublish, async (_event, postId: number) => site.unpublish(postId))
 
-  // 以下能力在后续 Phase 实现（Agent Runtime）
-  ipcMain.handle(IPC.agentStart, notImplemented(IPC.agentStart))
-  ipcMain.handle(IPC.agentPause, notImplemented(IPC.agentPause))
-  ipcMain.handle(IPC.agentResume, notImplemented(IPC.agentResume))
-  ipcMain.handle(IPC.agentStop, notImplemented(IPC.agentStop))
-  ipcMain.handle(IPC.agentApprove, notImplemented(IPC.agentApprove))
+  // -------------------------------------------------------------------- Agent
 
-  void emitToRenderer
+  const agentOutDir = join(tmpdir(), 'pressroom-agent')
+  const agent = new AgentHost({
+    site,
+    outDir: agentOutDir,
+    emit: (event) => emitToRenderer(IPC.agentEvent, event),
+    emitProject: (project) => emitToRenderer(IPC.projectUpdated, project)
+  })
+
+  ipcMain.handle(IPC.agentStart, async (_event, project: PublicationProject, goal: string) =>
+    agent.start(project, goal)
+  )
+  ipcMain.handle(IPC.agentPause, async () => agent.pause())
+  ipcMain.handle(IPC.agentResume, async (_event, project: PublicationProject) =>
+    agent.resume(project)
+  )
+  ipcMain.handle(IPC.agentStop, async () => agent.stop())
+  ipcMain.handle(IPC.agentApprove, async (_event, requestId: string, approved: boolean) =>
+    agent.approve(requestId, approved)
+  )
 }

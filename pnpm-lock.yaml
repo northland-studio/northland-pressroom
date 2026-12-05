@@ -96,15 +96,30 @@ importers:
 
   packages/agent-core:
     dependencies:
+      '@pressroom/agent-tools':
+        specifier: workspace:*
+        version: link:../agent-tools
+      '@pressroom/model-provider':
+        specifier: workspace:*
+        version: link:../model-provider
       '@pressroom/publication-schema':
         specifier: workspace:*
         version: link:../publication-schema
       '@pressroom/shared':
         specifier: workspace:*
         version: link:../shared
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
 
   packages/agent-tools:
     dependencies:
+      '@pressroom/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
+      '@pressroom/model-provider':
+        specifier: workspace:*
+        version: link:../model-provider
       '@pressroom/publication-schema':
         specifier: workspace:*
         version: link:../publication-schema

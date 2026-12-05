@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { PublicationProject } from '@pressroom/publication-schema'
 import { IPC, type AgentTimelineEvent, type PressroomApi } from '../shared/ipc'
 
 const api: PressroomApi = {
@@ -9,7 +10,14 @@ const api: PressroomApi = {
     save: (project, filePath) => ipcRenderer.invoke(IPC.projectSave, project, filePath),
     exportPng: (project) => ipcRenderer.invoke(IPC.projectExportPng, project),
     exportPdf: (project) => ipcRenderer.invoke(IPC.projectExportPdf, project),
-    previewHtml: (project) => ipcRenderer.invoke(IPC.projectPreviewHtml, project)
+    previewHtml: (project) => ipcRenderer.invoke(IPC.projectPreviewHtml, project),
+    onUpdated: (listener) => {
+      const handler = (_event: unknown, project: PublicationProject): void => listener(project)
+      ipcRenderer.on(IPC.projectUpdated, handler)
+      return () => {
+        ipcRenderer.off(IPC.projectUpdated, handler)
+      }
+    }
   },
   settings: {
     getProviderConfig: () => ipcRenderer.invoke(IPC.settingsGetProvider),

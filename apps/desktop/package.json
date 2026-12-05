@@ -8,7 +8,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "package": "electron-vite build && electron-builder --dir"
+    "package": "electron-vite build && electron-builder --dir",
+    "package:installer": "electron-vite build && electron-builder --win nsis"
   },
   "dependencies": {
     "@pressroom/agent-core": "workspace:*",

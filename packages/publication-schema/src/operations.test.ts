@@ -5,6 +5,7 @@ import {
   canRedo,
   canUndo,
   deleteElement,
+  deleteRegion,
   groupElements,
   moveElement,
   redo,
@@ -126,11 +127,20 @@ describe('publication-schema operations', () => {
     expect(ungrouped.project.elements).toHaveLength(2)
   })
 
-  it('删除区域前必须先清空元素', () => {
+  it('Agent 可以删除自己工作区内的元素', () => {
     let project = projectWithRegion()
     project = addElement(project, element(), 'manual').project
-    const blocked = deleteElement(project, 'el_1', 'agent')
-    expect(blocked.changed).toBe(true)
+    const removed = deleteElement(project, 'el_1', 'agent')
+    expect(removed.changed).toBe(true)
+    expect(removed.project.elements).toHaveLength(0)
+  })
+
+  it('区域内仍有元素时禁止删除区域', () => {
+    let project = projectWithRegion()
+    project = addElement(project, element(), 'manual').project
+    const blocked = deleteRegion(project, 'reg_1', 'manual')
+    expect(blocked.changed).toBe(false)
+    expect(blocked.reason).toContain('元素')
   })
 
   it('删除编组会连带删除子元素', () => {

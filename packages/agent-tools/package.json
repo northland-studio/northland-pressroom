@@ -13,6 +13,8 @@
     "build": "tsc --emitDeclarationOnly --outDir dist"
   },
   "dependencies": {
+    "@pressroom/agent-core": "workspace:*",
+    "@pressroom/model-provider": "workspace:*",
     "@pressroom/publication-schema": "workspace:*",
     "@pressroom/shared": "workspace:*",
     "zod": "^3.24.1"

@@ -50,6 +50,8 @@ interface WorkbenchState {
   siteUser: SiteUser | null
   submissions: Submission[]
   siteBusy: boolean
+  hasApiKey: boolean
+  agentRunning: boolean
 
   setTheme: (theme: Theme) => void
   toggleTheme: () => void
@@ -68,6 +70,10 @@ interface WorkbenchState {
   runChecks: () => Promise<void>
   publishIssue: () => Promise<void>
   unpublishIssue: () => Promise<void>
+  applyAgentProject: (project: PublicationProject) => void
+  loadProviderConfig: () => Promise<void>
+  saveApiKey: (apiKey: string) => Promise<void>
+  setAgentRunning: (running: boolean) => void
 
   apply: (result: OperationResult) => boolean
   newProject: () => Promise<void>
@@ -108,6 +114,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   siteUser: null,
   submissions: [],
   siteBusy: false,
+  hasApiKey: false,
+  agentRunning: false,
 
   setTheme: (theme) => {
     document.documentElement.dataset['theme'] = theme
@@ -405,6 +413,29 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     if (!project || !canUndo(project)) return
     get().apply(undo(project))
   },
+
+  applyAgentProject: (project) => set({ project, dirty: true }),
+
+  loadProviderConfig: async () => {
+    try {
+      const config = await window.pressroom.settings.getProviderConfig()
+      set({ hasApiKey: config.hasApiKey })
+    } catch {
+      set({ hasApiKey: false })
+    }
+  },
+
+  saveApiKey: async (apiKey) => {
+    try {
+      await window.pressroom.settings.setApiKey(apiKey)
+      set({ hasApiKey: true })
+      get().showToast('API Key 已存入系统凭据管理器')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  setAgentRunning: (agentRunning) => set({ agentRunning }),
 
   redoAction: () => {
     const { project } = get()

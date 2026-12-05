@@ -37,7 +37,7 @@ jobs:
         run: pnpm --filter @pressroom/desktop build
 
       - name: Package installer
-        run: pnpm --filter @pressroom/desktop package
+        run: pnpm --filter @pressroom/desktop package:installer
 
       - name: Generate release notes
         id: notes
