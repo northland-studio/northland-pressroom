@@ -12,8 +12,9 @@ Thumbs.db
 .env.*
 !.env.example
 
-# 本地项目文件与渲染产物
+# 本地项目文件与渲染产物（仓库内模板除外）
 *.xpress
+!templates/**/*.xpress
 renders/
 golden-renders/actual/
 
