@@ -1,8 +1,8 @@
 ---
 name: Feature 需求
 about: 新功能或能力增强
-title: "[Feature] "
-labels: ["feature"]
+title: '[Feature] '
+labels: ['feature']
 ---
 
 ## 要解决的问题

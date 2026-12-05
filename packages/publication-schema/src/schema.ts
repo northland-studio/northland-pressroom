@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
-export const regionTypeSchema = z.enum(['agent_workspace', 'static', 'program_field', 'human_locked'])
+export const regionTypeSchema = z.enum([
+  'agent_workspace',
+  'static',
+  'program_field',
+  'human_locked'
+])
 
 export const elementTypeSchema = z.enum([
   'Text',

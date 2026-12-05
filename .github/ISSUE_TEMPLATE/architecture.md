@@ -1,8 +1,8 @@
 ---
 name: Architecture 决策
 about: 架构调整、模型变更、跨模块契约
-title: "[Architecture] "
-labels: ["architecture"]
+title: '[Architecture] '
+labels: ['architecture']
 ---
 
 ## 背景
@@ -10,8 +10,8 @@ labels: ["architecture"]
 ## 备选方案
 
 | 方案 | 优点 | 缺点 |
-| --- | --- | --- |
-|  |  |  |
+| ---- | ---- | ---- |
+|      |      |      |
 
 ## 倾向方案与理由
 

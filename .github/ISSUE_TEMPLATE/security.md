@@ -1,8 +1,8 @@
 ---
 name: Security 安全问题
 about: 安全隐患（请勿公开披露可利用细节）
-title: "[Security] "
-labels: ["security"]
+title: '[Security] '
+labels: ['security']
 ---
 
 > 涉及可利用细节的问题请勿在此公开描述，改为私下联系维护者。
