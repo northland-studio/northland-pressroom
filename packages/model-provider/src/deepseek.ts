@@ -188,7 +188,7 @@ export class DeepSeekProvider implements ModelProvider {
       const raw = await response.text()
       if (!response.ok) {
         throw new Error(
-          `DeepSeek 请求失败（HTTP ${response.status}）：${describeErrorBody(raw, this.apiKey)}`
+          `DeepSeek 请求失败（HTTP ${response.status}）：${describeStatus(response.status)}${describeErrorBody(raw, this.apiKey)}`
         )
       }
 
@@ -259,6 +259,13 @@ function readContent(payload: ChatCompletionPayload | undefined): string {
 
 function readTokenCount(value: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined
+}
+
+function describeStatus(status: number): string {
+  if (status === 401) return 'API Key 无效或已失效，请到设置里重新填写。'
+  if (status === 402) return '账户余额不足，请充值后重试。'
+  if (status === 429) return '请求过于频繁，请稍后重试。'
+  return ''
 }
 
 function describeErrorBody(raw: string, apiKey: string): string {

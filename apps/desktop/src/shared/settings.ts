@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     structuredRepairAttempts: 3
   },
   agent: {
-    maxSteps: 40,
+    maxSteps: 80,
     maxIterations: 5,
     tokenBudget: 400_000,
     visionBudget: 5,

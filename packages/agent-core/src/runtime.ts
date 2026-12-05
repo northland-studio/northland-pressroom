@@ -93,13 +93,32 @@ ${catalog}
 
 // tool 只做字符串校验：非法工具名由 runTool 记为 unresolved 并交回模型修正，
 // 不再让整轮结构化校验失败而终止运行。
+// thought / step / done 同样放宽：模型漏字段时用默认值补齐，而不是判死整轮。
 const actionSchema = z.object({
-  thought: z.string(),
-  step: z.string(),
+  thought: z.string().optional().default(''),
+  step: z.string().optional().default('未命名步骤'),
   tool: z.string(),
-  input: z.unknown(),
-  done: z.boolean()
+  input: z.unknown().optional().default({}),
+  done: z.boolean().optional().default(false)
 })
+
+/** 连续多少次模型输出无法解析后终止运行 */
+const MAX_MODEL_FAILURES = 3
+
+/** 鉴权 / 余额类错误重试也没用，直接终止 */
+function isFatalModelError(message: string): boolean {
+  return /HTTP (401|402|403)|Insufficient|余额|API Key|无效|失效/.test(message)
+}
+
+/** 模型常把 page_id 写成 pageId：统一别名，避免无谓的入参失败 */
+function normalizeToolInput(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return input
+  const record = input as Record<string, unknown>
+  if (record['page_id'] === undefined && typeof record['pageId'] === 'string') {
+    return { ...record, page_id: record['pageId'] }
+  }
+  return input
+}
 
 export type AgentAction = z.infer<typeof actionSchema>
 
@@ -169,6 +188,7 @@ export class AgentRuntime {
   private tokens = 0
   private changeLabels: string[] = []
   private seenHistoryIds = new Set<string>()
+  private modelFailures = 0
 
   constructor(deps: AgentRuntimeDeps) {
     this.deps = deps
@@ -266,8 +286,25 @@ export class AgentRuntime {
       let action: AgentAction
       try {
         action = await this.nextAction()
+        this.modelFailures = 0
       } catch (error) {
-        return this.fail(error)
+        const message = messageOf(error)
+        // 鉴权 / 余额错误或连续失败过多才终止；否则把错误回灌给模型继续下一轮
+        if (isFatalModelError(message) || this.modelFailures >= MAX_MODEL_FAILURES) {
+          return this.fail(error)
+        }
+        this.modelFailures += 1
+        this.emit({
+          kind: 'error',
+          title: `模型输出无法解析，重试（${this.modelFailures}/${MAX_MODEL_FAILURES}）`,
+          detail: message,
+          status: 'failed'
+        })
+        this.pushTranscript({
+          role: 'user',
+          content: `上一轮输出无法解析：${message}。请只输出一个 JSON 对象：{ thought, step, tool, input, done }`
+        })
+        continue
       }
       this.stepsUsed += 1
       this.markStep(action.step)
@@ -308,7 +345,8 @@ export class AgentRuntime {
       record.durationMs = Date.now() - started
       this.tokens += (result.usage.promptTokens ?? 0) + (result.usage.completionTokens ?? 0)
       this.currentRun?.modelCalls.push(record)
-      const action = result.value
+      // 带 default 的 schema 输入类型比输出类型宽松，这里按输出类型使用
+      const action = result.value as AgentAction
       this.pushTranscript({
         role: 'assistant',
         content: compact({ step: action.step, tool: action.tool, input: action.input })
@@ -352,7 +390,7 @@ export class AgentRuntime {
         `工具不可用：${name}`
       )
     } else {
-      const parsed = tool.input.safeParse(input)
+      const parsed = tool.input.safeParse(normalizeToolInput(input))
       if (!parsed.success) {
         // 入参不合法是确定性错误：不重试，直接交回模型修正
         const reason = `入参不合法：${parsed.error.issues
@@ -678,6 +716,7 @@ export class AgentRuntime {
     this.tokens = 0
     this.changeLabels = []
     this.seenHistoryIds = new Set(project.history.entries.map((entry) => entry.id))
+    this.modelFailures = 0
     this.pauseRequested = false
     this.stopRequested = false
     this.abort = new AbortController()

@@ -196,16 +196,29 @@ function appendRefs(project: PublicationProject, refs: SourceReference[]): Sourc
 }
 
 function createSourceRef(input: z.infer<typeof sourceInputSchema>): SourceReference {
+  const kind = normalizeSourceKind(input.kind)
   return {
     id: createId('src'),
-    kind: input.kind,
-    title: input.title,
+    kind,
+    title: input.title?.trim() || '未命名来源',
     url: input.url,
     sourceId: input.sourceId,
     excerpt: input.excerpt,
-    reliability: reliabilityOf(input.kind),
+    reliability: reliabilityOf(kind),
     retrievedAt: nowIso()
   }
+}
+
+/** 图片地址必须是可渲染的引用：拦截 'svg:' 之类的假图 */
+function isUsableImageUri(uri: string): boolean {
+  const value = uri.trim().toLowerCase()
+  if (value.length === 0) return false
+  if (value.startsWith('http://') || value.startsWith('https://')) return true
+  if (value.startsWith('data:image/') || value.startsWith('file://')) return true
+  const path = value.split(/[?#]/)[0] ?? ''
+  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif'].some((extension) =>
+    path.endsWith(extension)
+  )
 }
 
 /** 登记图片素材（按 uri 去重）并把引用写入项目 */
@@ -275,12 +288,26 @@ const imageStyleSchema = z.object({
 })
 
 const sourceInputSchema = z.object({
-  kind: z.enum(['submission', 'rag', 'asset', 'manual']),
-  title: z.string().min(1),
+  // 模型常传 'agent_generated' 之类的不认识的来源类型：统一归一到 manual
+  kind: z.string().optional(),
+  title: z.string().optional(),
   url: z.string().optional(),
   sourceId: z.string().optional(),
   excerpt: z.string().optional()
 })
+
+const SOURCE_KINDS: readonly SourceKind[] = ['submission', 'rag', 'asset', 'manual']
+
+function normalizeSourceKind(kind: string | undefined): SourceKind {
+  const value = (kind ?? '').trim().toLowerCase()
+  const match = SOURCE_KINDS.find((candidate) => candidate === value)
+  if (match) return match
+  // 语义相近的别名
+  if (value.includes('submission') || value.includes('post')) return 'submission'
+  if (value.includes('rag') || value.includes('wiki') || value.includes('knowledge')) return 'rag'
+  if (value.includes('asset') || value.includes('image')) return 'asset'
+  return 'manual'
+}
 
 const assetInputSchema = z.object({
   id: z.string().optional(),
@@ -304,16 +331,82 @@ const elementTypeSchema = z.enum([
   'IssueNumber'
 ])
 
-const planItemSchema = z.object({
-  kind: z.enum(['headline', 'subhead', 'body', 'caption', 'image', 'divider']),
+type PlanKind = 'headline' | 'subhead' | 'body' | 'caption' | 'image' | 'divider'
+
+/** 模型常用的别名 → 我们的条目类型；认不出来的条目直接丢弃而不是整次调用失败 */
+const PLAN_KIND_ALIASES: Record<string, PlanKind> = {
+  headline: 'headline',
+  title: 'headline',
+  heading: 'headline',
+  header: 'headline',
+  h1: 'headline',
+  subhead: 'subhead',
+  subtitle: 'subhead',
+  lead: 'subhead',
+  summary: 'subhead',
+  intro: 'subhead',
+  h2: 'subhead',
+  body: 'body',
+  text: 'body',
+  paragraph: 'body',
+  content: 'body',
+  p: 'body',
+  caption: 'caption',
+  note: 'caption',
+  footnote: 'caption',
+  image: 'image',
+  img: 'image',
+  photo: 'image',
+  picture: 'image',
+  figure: 'image',
+  divider: 'divider',
+  line: 'divider',
+  rule: 'divider',
+  separator: 'divider'
+}
+
+/** 宽松条目：字段名与 kind 都允许别名，由 normalizePlanItem 归一 */
+const lenientPlanItemSchema = z.object({
+  kind: z.string().optional(),
+  type: z.string().optional(),
+  role: z.string().optional(),
   content: z.string().optional(),
+  text: z.string().optional(),
   uri: z.string().optional(),
+  url: z.string().optional(),
   sourceRefId: z.string().optional(),
   fontSize: z.number().positive().optional(),
   fontWeight: z.number().optional(),
   color: z.string().optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional()
 })
+
+interface PlanItem {
+  kind: PlanKind
+  content?: string
+  uri?: string
+  sourceRefId?: string
+  fontSize?: number
+  fontWeight?: number
+  color?: string
+  textAlign?: 'left' | 'center' | 'right' | 'justify'
+}
+
+function normalizePlanItem(raw: z.infer<typeof lenientPlanItemSchema>): PlanItem | null {
+  const requested = (raw.kind ?? raw.type ?? raw.role ?? '').trim().toLowerCase()
+  const kind = PLAN_KIND_ALIASES[requested]
+  if (!kind) return null
+  return {
+    kind,
+    content: raw.content ?? raw.text,
+    uri: raw.uri ?? raw.url,
+    sourceRefId: raw.sourceRefId,
+    fontSize: raw.fontSize,
+    fontWeight: raw.fontWeight,
+    color: raw.color,
+    textAlign: raw.textAlign
+  }
+}
 
 const planSpecSchema = z.object({
   regionId: z.string().min(1),
@@ -680,6 +773,11 @@ const createImageTool = defineTool({
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
+    if (!isUsableImageUri(input.uri)) {
+      return failure(
+        `图片地址不可用：${input.uri}。只接受 http(s)://、data:image/、file:// 或带图片扩展名的路径；没有素材时改用 create_text + 色块 / 分隔线`
+      )
+    }
     const project = ctx.getProject()
     const page = getPage(project, input.page_id)
     if (!page) return pageFailure(input.page_id)
@@ -737,6 +835,11 @@ const updateImageTool = defineTool({
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
+    if (input.uri !== undefined && !isUsableImageUri(input.uri)) {
+      return failure(
+        `图片地址不可用：${input.uri}。只接受 http(s)://、data:image/、file:// 或带图片扩展名的路径`
+      )
+    }
     const project = ctx.getProject()
     const page = getPage(project, input.page_id)
     if (!page) return pageFailure(input.page_id)
@@ -948,7 +1051,7 @@ const ungroupElementsTool = defineTool({
 // ---------------------------------------------------------- Layout planning
 
 const PLAN_PRESETS: Record<
-  z.infer<typeof planItemSchema>['kind'],
+  PlanKind,
   {
     type: ElementType
     weight: number
@@ -971,7 +1074,7 @@ function minFontSize(canvasWidth: number): number {
   return Math.max(8, Math.ceil(canvasWidth / MIN_FONT_SIZE_DIVISOR))
 }
 
-function planStyleOverrides(item: z.infer<typeof planItemSchema>): ElementStyle {
+function planStyleOverrides(item: PlanItem): ElementStyle {
   const style: ElementStyle = {}
   if (item.fontWeight !== undefined) style.fontWeight = item.fontWeight
   if (item.color !== undefined) style.color = item.color
@@ -983,11 +1086,7 @@ function planStyleOverrides(item: z.infer<typeof planItemSchema>): ElementStyle 
  * 字号按画布宽度与 skill 阶梯推导；模型显式指定的字号不得低于下限，
  * 否则 run_programmatic_check 会报 text_too_small。
  */
-function planStyle(
-  item: z.infer<typeof planItemSchema>,
-  canvasWidth: number,
-  hint: LayoutHint
-): ElementStyle {
+function planStyle(item: PlanItem, canvasWidth: number, hint: LayoutHint): ElementStyle {
   const preset = PLAN_PRESETS[item.kind]
   const style: ElementStyle = {}
   if (preset.scale !== null) {
@@ -1004,12 +1103,16 @@ function planStyle(
 const createLayoutPlanTool = defineTool({
   name: 'create_layout_plan',
   description:
-    '按区域生成结构化版面方案（不修改项目）：字号按画布宽度自动推导，支持多栏，返回元素规格与填充率',
+    '按区域生成结构化版面方案（不修改项目）：字号按画布宽度自动推导，支持多栏，返回元素规格与填充率。' +
+    '入参示例：{ "regionId": "reg_1", "columns": 2, "items": [{ "kind": "headline", "content": "标题" }, { "kind": "body", "content": "正文" }] }；' +
+    'kind 取值 headline / subhead / body / caption / image / divider（也接受 title、lead、paragraph 等别名）',
   permission: 'modify_workspace',
   input: z.object({
     page_id: pageIdSchema,
     regionId: z.string().min(1),
-    items: z.array(planItemSchema).min(1),
+    items: z.array(lenientPlanItemSchema).optional(),
+    specs: z.array(lenientPlanItemSchema).optional(),
+    elements: z.array(lenientPlanItemSchema).optional(),
     gap: z.number().min(0).optional(),
     columns: z.number().int().min(1).max(4).optional()
   }),
@@ -1020,6 +1123,15 @@ const createLayoutPlanTool = defineTool({
     const region = findRegion(page, input.regionId)
     if (!region) return failure(`区域 ${input.regionId} 不存在`)
 
+    const rawItems = input.items ?? input.specs ?? input.elements ?? []
+    const items = rawItems.map(normalizePlanItem).filter((item): item is PlanItem => item !== null)
+    if (items.length === 0) {
+      return failure(
+        'items 为空或 kind 无法识别：kind 取值 headline / subhead / body / caption / image / divider'
+      )
+    }
+    const dropped = rawItems.length - items.length
+
     const hint = ctx.layout ?? DEFAULT_LAYOUT_HINT
     const columns = Math.min(4, Math.max(1, input.columns ?? hint.columns))
     const gap = input.gap ?? Math.max(8, Math.round(region.width * 0.012))
@@ -1027,13 +1139,13 @@ const createLayoutPlanTool = defineTool({
     const columnWidth = Math.floor((region.width - gutter * (columns - 1)) / columns)
 
     // 按权重把条目依次填进各栏：填满一栏的高度预算后再换栏
-    const weights = input.items.map((item) => PLAN_PRESETS[item.kind].weight)
+    const weights = items.map((item) => PLAN_PRESETS[item.kind].weight)
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
     const budgetPerColumn = totalWeight / columns
     const buckets: number[][] = Array.from({ length: columns }, () => [])
     let column = 0
     let used = 0
-    input.items.forEach((_, index) => {
+    items.forEach((_, index) => {
       const weight = weights[index] ?? 0
       if (column < columns - 1 && used > 0 && used + weight / 2 > budgetPerColumn) {
         column += 1
@@ -1052,7 +1164,7 @@ const createLayoutPlanTool = defineTool({
       const bucketWeight = bucket.reduce((sum, index) => sum + (weights[index] ?? 0), 0)
       let y = region.y
       for (const index of bucket) {
-        const item = input.items[index]
+        const item = items[index]
         if (!item) continue
         const preset = PLAN_PRESETS[item.kind]
         const weight = weights[index] ?? 0
@@ -1087,6 +1199,7 @@ const createLayoutPlanTool = defineTool({
         region: { x: region.x, y: region.y, width: region.width, height: region.height },
         columns,
         specs,
+        droppedItems: dropped,
         totalHeight: tallest,
         fillRatio: regionArea > 0 ? Math.min(1, covered / regionArea) : 0,
         overflow: overflowing.length > 0,
@@ -1096,24 +1209,54 @@ const createLayoutPlanTool = defineTool({
   }
 })
 
+/** 从 create_layout_plan 的返回值里取出 specs：兼容 plan 与 { ok, plan } 两种形状 */
+function extractPlanSpecs(plan: unknown): z.infer<typeof planSpecSchema>[] {
+  if (plan === null || typeof plan !== 'object') return []
+  const record = plan as Record<string, unknown>
+  const nested = record['plan']
+  const candidates = [
+    record['specs'],
+    nested !== null && typeof nested === 'object'
+      ? (nested as Record<string, unknown>)['specs']
+      : undefined
+  ]
+  for (const candidate of candidates) {
+    const parsed = z.array(planSpecSchema).safeParse(candidate)
+    if (parsed.success) return parsed.data
+  }
+  return []
+}
+
 const applyLayoutPlanTool = defineTool({
   name: 'apply_layout_plan',
-  description: '应用版面方案；任何规格超出所属区域时只能请求人工调整区域，Agent 不得自行改区域',
+  description:
+    '应用版面方案；任何规格超出所属区域时只能请求人工调整区域，Agent 不得自行改区域。' +
+    '入参：{ "specs": [{ "regionId", "type", "x", "y", "width", "height", "style" }] }，' +
+    'specs 直接取 create_layout_plan 返回的 plan.specs（整份返回值原样传回也可以）',
   permission: 'modify_workspace',
-  input: z.object({ page_id: pageIdSchema, specs: z.array(planSpecSchema).min(1) }),
+  input: z.object({
+    page_id: pageIdSchema,
+    specs: z.array(planSpecSchema).optional(),
+    // 模型常把 create_layout_plan 的整个返回值原样传回来（可能是 plan，也可能是 { ok, plan }）
+    plan: z.unknown().optional()
+  }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     const page = getPage(ctx.getProject(), input.page_id)
     if (!page) return pageFailure(input.page_id)
     const regions = new Map(page.regions.map((region) => [region.id, region]))
-    const missing = [...new Set(input.specs.map((spec) => spec.regionId))].filter(
+    const requested = input.specs ?? extractPlanSpecs(input.plan)
+    if (requested.length === 0) {
+      return failure('specs 为空：把 create_layout_plan 返回的 plan.specs 原样传入')
+    }
+    const missing = [...new Set(requested.map((spec) => spec.regionId))].filter(
       (regionId) => !regions.has(regionId)
     )
     if (missing.length > 0) return failure(`区域不存在：${missing.join('、')}`)
 
     // 字号下限兜底：模型传入过小的字号时抬到画布最小字号，避免 text_too_small
     const minSize = minFontSize(page.canvas.width)
-    const specs = input.specs.map((spec) =>
+    const specs = requested.map((spec) =>
       spec.style?.fontSize !== undefined && spec.style.fontSize < minSize
         ? { ...spec, style: { ...spec.style, fontSize: minSize } }
         : spec

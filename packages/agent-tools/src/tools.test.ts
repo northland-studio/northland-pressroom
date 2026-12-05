@@ -288,6 +288,71 @@ describe('agent tools', () => {
     expect(firstElement(project).sourceRef).toBe(project.sourceRefs[0]?.id)
   })
 
+  it('create_layout_plan 容忍别名与未知 kind，不再整次失败', async () => {
+    const harness = createHarness()
+    const result = (await toolOf('create_layout_plan').execute(
+      {
+        regionId: 'r_agent',
+        // 模型常把 items 写成 specs，把 kind 写成 title / lead / paragraph
+        specs: [
+          { type: 'title', text: '头条' },
+          { kind: 'lead', content: '导语' },
+          { role: 'paragraph', content: '正文' },
+          { kind: 'unknown_kind', content: '丢弃' }
+        ]
+      },
+      harness.ctx
+    )) as { ok: boolean; plan: { specs: unknown[]; droppedItems: number } }
+
+    expect(result.ok).toBe(true)
+    expect(result.plan.specs).toHaveLength(3)
+    expect(result.plan.droppedItems).toBe(1)
+  })
+
+  it('create_layout_plan 全部 kind 无法识别时返回可执行的失败原因', async () => {
+    const harness = createHarness()
+    const result = await toolOf('create_layout_plan').execute(
+      { regionId: 'r_agent', items: [{ kind: 'banner' }] },
+      harness.ctx
+    )
+    expect(result).toMatchObject({ ok: false })
+    expect((result as { reason: string }).reason).toContain('headline')
+  })
+
+  it('apply_layout_plan 接受 plan.specs 原样回传', async () => {
+    const harness = createHarness()
+    const plan = (await toolOf('create_layout_plan').execute(
+      { regionId: 'r_agent', items: [{ kind: 'headline', content: '标题' }] },
+      harness.ctx
+    )) as { plan: { specs: unknown[] } }
+
+    const applied = await toolOf('apply_layout_plan').execute({ plan }, harness.ctx)
+    expect(applied).toMatchObject({ ok: true })
+    expect(pageOf(harness.getProject()).elements).toHaveLength(1)
+  })
+
+  it('create_image 拒绝不可用的图片地址，source.kind 归一到 manual', async () => {
+    const harness = createHarness()
+    const rejected = await toolOf('create_image').execute(
+      { regionId: 'r_agent', uri: 'svg:', name: '假图' },
+      harness.ctx
+    )
+    expect(rejected).toMatchObject({ ok: false })
+    expect((rejected as { reason: string }).reason).toContain('图片地址不可用')
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
+
+    const accepted = await toolOf('create_image').execute(
+      {
+        regionId: 'r_agent',
+        uri: 'https://cdn.example.com/1.png',
+        source: { kind: 'agent_generated', title: '生成图' }
+      },
+      harness.ctx
+    )
+    expect(accepted).toMatchObject({ ok: true })
+    expect(harness.getProject().sourceRefs[0]).toMatchObject({ kind: 'manual' })
+  })
+
   it('create_layout_plan 按画布推导字号、支持多栏并返回填充率', async () => {
     const harness = createHarness()
     const canvasWidth = pageOf(harness.getProject()).canvas.width

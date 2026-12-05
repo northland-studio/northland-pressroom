@@ -302,6 +302,69 @@ describe('AgentRuntime', () => {
     for (const tool of AGENT_TOOLS) expect(system).toContain(tool.name)
   })
 
+  it('模型输出缺字段时用默认值补齐，pageId 别名归一后工具仍可执行', async () => {
+    const harness = createHarness()
+    const { provider } = createProvider([
+      // 缺 thought / step / done，且把 page_id 写成 pageId
+      { tool: 'get_regions', input: { pageId: 'page_1' } } as unknown as ScriptedAction,
+      { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true }
+    ])
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    const run = await runtime.start('测试宽松解析')
+
+    expect(run.status).toBe('completed')
+    expect(run.toolCalls).toHaveLength(1)
+    expect(run.toolCalls[0]?.tool).toBe('get_regions')
+    expect(run.toolCalls[0]?.error).toBeUndefined()
+  })
+
+  it('模型输出无法解析时回灌错误并继续，连续失败才终止', async () => {
+    const harness = createHarness()
+    let calls = 0
+    const provider: ModelProvider = {
+      id: 'flaky',
+      textModel: 'flaky-text',
+      visionModel: 'flaky-vision',
+      generateText: async () => ({ value: '', usage: { durationMs: 0, model: 'flaky-text' } }),
+      generateStructured: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('DeepSeek 结构化输出校验失败：done: Required')
+        return {
+          value: { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true },
+          usage: { durationMs: 1, model: 'flaky-text' }
+        }
+      },
+      vision: async () => ({ value: '{}', usage: { durationMs: 0, model: 'flaky-vision' } })
+    }
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    const run = await runtime.start('测试失败回灌')
+
+    expect(calls).toBe(2)
+    expect(run.status).toBe('completed')
+  })
+
+  it('余额不足等致命错误立即终止运行', async () => {
+    const harness = createHarness()
+    const provider: ModelProvider = {
+      id: 'broke',
+      textModel: 'broke-text',
+      visionModel: 'broke-vision',
+      generateText: async () => ({ value: '', usage: { durationMs: 0, model: 'broke-text' } }),
+      generateStructured: async () => {
+        throw new Error('DeepSeek 请求失败（HTTP 402）：账户余额不足')
+      },
+      vision: async () => ({ value: '{}', usage: { durationMs: 0, model: 'broke-vision' } })
+    }
+    const runtime = new AgentRuntime({ provider, tools: AGENT_TOOLS, ctx: harness.ctx })
+
+    const run = await runtime.start('测试致命错误')
+
+    expect(run.status).toBe('failed')
+    expect(run.errors[0]?.message).toContain('402')
+  })
+
   it('maxSteps 耗尽时结束运行', async () => {
     const harness = createHarness({ ...DEFAULT_BUDGET, maxSteps: 1 })
     const { provider } = createProvider([
