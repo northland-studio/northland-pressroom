@@ -1,0 +1,281 @@
+import { create } from 'zustand'
+import {
+  addElement,
+  addRegion,
+  canRedo,
+  canUndo,
+  deleteElement,
+  deleteRegion,
+  moveElement,
+  redo,
+  resizeElement,
+  undo,
+  updateElement,
+  updateRegion,
+  type OperationResult,
+  type PublicationElement,
+  type PublicationProject,
+  type PublicationRegion,
+  type RegionType
+} from '@pressroom/publication-schema'
+import { createId } from '@pressroom/shared'
+import type { AgentTimelineEvent } from '../../../shared/ipc'
+
+export type LeftTab = 'assets' | 'submissions' | 'images' | 'templates' | 'sources'
+export type BottomTab = 'layers' | 'pages' | 'properties' | 'checks' | 'history' | 'preview'
+export type Theme = 'light' | 'dark'
+
+interface Box {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface WorkbenchState {
+  project: PublicationProject | null
+  filePath: string | null
+  dirty: boolean
+  selection: string[]
+  selectedRegionId: string | null
+  theme: Theme
+  leftTab: LeftTab
+  bottomTab: BottomTab
+  debugMode: boolean
+  humanControl: boolean
+  agentEvents: AgentTimelineEvent[]
+  toast: string | null
+  regionDraftType: RegionType
+
+  setTheme: (theme: Theme) => void
+  toggleTheme: () => void
+  setLeftTab: (tab: LeftTab) => void
+  setBottomTab: (tab: BottomTab) => void
+  setDebugMode: (on: boolean) => void
+  setHumanControl: (on: boolean) => void
+  setRegionDraftType: (type: RegionType) => void
+  showToast: (message: string) => void
+  pushAgentEvent: (event: AgentTimelineEvent) => void
+
+  apply: (result: OperationResult) => boolean
+  newProject: () => Promise<void>
+  openProject: () => Promise<void>
+  openProjectPath: (filePath: string) => Promise<void>
+  saveProject: () => Promise<void>
+
+  select: (elementIds: string[], regionId?: string | null) => void
+  createRegion: (box: Box) => void
+  setRegionType: (regionId: string, type: RegionType) => void
+  toggleRegionLock: (regionId: string) => void
+  deleteSelectedRegion: () => void
+  addTextElement: () => void
+  moveElementTo: (elementId: string, x: number, y: number) => void
+  resizeElementTo: (elementId: string, width: number, height: number) => void
+  updateElementContent: (elementId: string, content: string) => void
+  deleteSelected: () => void
+  undoAction: () => void
+  redoAction: () => void
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+
+export const useWorkbench = create<WorkbenchState>((set, get) => ({
+  project: null,
+  filePath: null,
+  dirty: false,
+  selection: [],
+  selectedRegionId: null,
+  theme: 'light',
+  leftTab: 'assets',
+  bottomTab: 'layers',
+  debugMode: false,
+  humanControl: false,
+  agentEvents: [],
+  toast: null,
+  regionDraftType: 'agent_workspace',
+
+  setTheme: (theme) => {
+    document.documentElement.dataset['theme'] = theme
+    set({ theme })
+  },
+  toggleTheme: () => get().setTheme(get().theme === 'light' ? 'dark' : 'light'),
+  setLeftTab: (leftTab) => set({ leftTab }),
+  setBottomTab: (bottomTab) => set({ bottomTab }),
+  setDebugMode: (debugMode) => set({ debugMode }),
+  setHumanControl: (humanControl) => set({ humanControl }),
+  setRegionDraftType: (regionDraftType) => set({ regionDraftType }),
+
+  showToast: (message) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    set({ toast: message })
+    toastTimer = setTimeout(() => set({ toast: null }), 2400)
+  },
+
+  pushAgentEvent: (event) => set({ agentEvents: [...get().agentEvents, event] }),
+
+  apply: (result) => {
+    if (!result.changed) {
+      if (result.reason) get().showToast(result.reason)
+      return false
+    }
+    set({ project: result.project, dirty: true })
+    return true
+  },
+
+  newProject: async () => {
+    const created = await window.pressroom.project.create({
+      publicationType: 'xuanjian-weekly',
+      title: '玄剑周报',
+      issue: 'issue-001'
+    })
+    if (!created) return
+    set({
+      project: created.project,
+      filePath: created.filePath,
+      dirty: false,
+      selection: [],
+      selectedRegionId: null,
+      agentEvents: []
+    })
+  },
+
+  openProject: async () => {
+    const opened = await window.pressroom.project.open()
+    if (!opened) return
+    set({
+      project: opened.project,
+      filePath: opened.filePath,
+      dirty: false,
+      selection: [],
+      selectedRegionId: null,
+      agentEvents: []
+    })
+  },
+
+  openProjectPath: async (filePath) => {
+    const opened = await window.pressroom.project.openPath(filePath)
+    set({
+      project: opened.project,
+      filePath: opened.filePath,
+      dirty: false,
+      selection: [],
+      selectedRegionId: null,
+      agentEvents: []
+    })
+  },
+
+  saveProject: async () => {
+    const { project, filePath } = get()
+    if (!project) return
+    const saved = await window.pressroom.project.save(project, filePath ?? undefined)
+    if (!saved) return
+    set({ filePath: saved.filePath, dirty: false })
+    get().showToast('已保存')
+  },
+
+  select: (selection, regionId = null) => set({ selection, selectedRegionId: regionId }),
+
+  createRegion: (box) => {
+    const { project, regionDraftType } = get()
+    if (!project) return
+    const region: PublicationRegion = {
+      id: createId('reg'),
+      type: regionDraftType,
+      name: `${regionDraftType} ${project.regions.length + 1}`,
+      x: Math.round(box.x),
+      y: Math.round(box.y),
+      width: Math.round(box.width),
+      height: Math.round(box.height),
+      locked: false
+    }
+    get().apply(addRegion(project, region, 'manual'))
+    set({ selectedRegionId: region.id, selection: [] })
+  },
+
+  setRegionType: (regionId, type) => {
+    const { project } = get()
+    if (!project) return
+    get().apply(updateRegion(project, regionId, { type }, 'manual'))
+  },
+
+  toggleRegionLock: (regionId) => {
+    const { project } = get()
+    if (!project) return
+    const region = project.regions.find((r) => r.id === regionId)
+    if (!region) return
+    get().apply(updateRegion(project, regionId, { locked: !region.locked }, 'manual'))
+  },
+
+  deleteSelectedRegion: () => {
+    const { project, selectedRegionId } = get()
+    if (!project || !selectedRegionId) return
+    if (get().apply(deleteRegion(project, selectedRegionId, 'manual'))) {
+      set({ selectedRegionId: null })
+    }
+  },
+
+  addTextElement: () => {
+    const { project, selectedRegionId } = get()
+    if (!project) return
+    const region = project.regions.find((r) => r.id === selectedRegionId)
+    const element: PublicationElement = {
+      id: createId('el'),
+      type: 'Text',
+      x: region ? region.x + 16 : 40,
+      y: region ? region.y + 16 : 40,
+      width: 320,
+      height: 48,
+      rotation: 0,
+      zIndex: project.elements.length + 1,
+      visible: true,
+      locked: false,
+      content: '双击编辑文字',
+      style: { fontSize: 28, fontWeight: 700, color: '#0A1B33' },
+      regionId: region?.id ?? null,
+      sourceRef: null
+    }
+    if (get().apply(addElement(project, element, 'manual'))) {
+      set({ selection: [element.id] })
+    }
+  },
+
+  moveElementTo: (elementId, x, y) => {
+    const { project } = get()
+    if (!project) return
+    get().apply(moveElement(project, elementId, Math.round(x), Math.round(y), 'manual'))
+  },
+
+  resizeElementTo: (elementId, width, height) => {
+    const { project } = get()
+    if (!project) return
+    get().apply(resizeElement(project, elementId, Math.round(width), Math.round(height), 'manual'))
+  },
+
+  updateElementContent: (elementId, content) => {
+    const { project } = get()
+    if (!project) return
+    get().apply(updateElement(project, elementId, { content }, 'manual'))
+  },
+
+  deleteSelected: () => {
+    const { project, selection } = get()
+    if (!project) return
+    let next = project
+    for (const id of selection) {
+      next = deleteElement(next, id, 'manual').project
+    }
+    set({ project: next, dirty: true, selection: [] })
+  },
+
+  undoAction: () => {
+    const { project } = get()
+    if (!project || !canUndo(project)) return
+    get().apply(undo(project))
+  },
+
+  redoAction: () => {
+    const { project } = get()
+    if (!project || !canRedo(project)) return
+    get().apply(redo(project))
+  }
+}))

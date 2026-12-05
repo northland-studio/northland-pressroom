@@ -151,17 +151,23 @@ export const agentStateSchema = z.object({
   updatedAt: z.string()
 })
 
+export const projectSnapshotSchema = z.object({
+  elements: z.array(elementSchema),
+  regions: z.array(regionSchema)
+})
+
 export const historyEntrySchema = z.object({
   id: z.string().min(1),
   at: z.string(),
   source: historySourceSchema,
   label: z.string(),
-  before: z.array(elementSchema),
-  after: z.array(elementSchema)
+  before: projectSnapshotSchema,
+  after: projectSnapshotSchema
 })
 
 export const projectHistorySchema = z.object({
-  entries: z.array(historyEntrySchema)
+  entries: z.array(historyEntrySchema),
+  cursor: z.number().int().min(-1)
 })
 
 export const checkResultSchema = z.object({
