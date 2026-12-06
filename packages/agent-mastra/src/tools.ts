@@ -15,6 +15,12 @@ export interface MastraToolOptions {
   getContext: () => ToolContext
   /** 额外需要人工审批的工具名 */
   requireApproval?: string[]
+  /**
+   * 审批策略：
+   * - mastra（默认）：高风险工具走 Mastra 原生 tool approval（流里挂起）；
+   * - context：不做工具级挂起，由工具内部调用 ctx.requestApproval（工作流模式用，避免双重审批）。
+   */
+  approvalPolicy?: 'mastra' | 'context'
   /** 工具调用摘要进时间线（子 Agent 的工具调用不会出现在主流程里，必须自己发） */
   emit?: (event: AgentTimelineEvent) => void
 }
@@ -36,6 +42,7 @@ export function createMastraTools(
   options: MastraToolOptions
 ): Record<string, unknown> {
   const approval = new Set([...HIGH_RISK_TOOLS, ...(options.requireApproval ?? [])])
+  const useMastraApproval = (options.approvalPolicy ?? 'mastra') === 'mastra'
   const tools: Record<string, unknown> = {}
 
   for (const definition of definitions) {
@@ -44,7 +51,9 @@ export function createMastraTools(
       description: definition.description,
       // 工具入参 schema 原样复用（zod），保持既有校验与别名容错
       inputSchema: definition.input as never,
-      requireApproval: definition.requiresApproval === true || approval.has(definition.name),
+      requireApproval:
+        useMastraApproval &&
+        (definition.requiresApproval === true || approval.has(definition.name)),
       execute: async (input: unknown) => {
         const emit = options.emit
         emit?.({

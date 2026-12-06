@@ -1,10 +1,14 @@
 /**
  * MastraHost：Northland Pressroom 的 Agent Runtime（基于 Mastra）。
  *
- * - Agent / Tools / 审批快照都由 Mastra 管理，本类只负责与桌面端桥接；
- * - 总编辑（editor）作为 supervisor 运行，按需把任务委派给采编与美术排版；
- * - 项目状态始终由调用方持有（getContext 每次重新读取），暂停 / 人工接管期间的编辑不会被覆盖；
- * - 高风险工具走 Mastra 原生 tool approval：流里出现 tool-call-approval 时挂起，等待人工决定。
+ * 两种运行模式：
+ * - agent（默认）：总编辑作为 supervisor 自由委派，可跳过 / 回退任意环节；
+ * - workflow：标准出版流程（计划 → 素材 → 排版 → 人工审阅 → 收尾），审阅用 suspend/resume。
+ *
+ * 共同约束：
+ * - 项目状态由调用方持有（getContext 每次重新读取），暂停 / 人工接管期间的编辑不会被覆盖；
+ * - 人工确认有两条真实通路：Mastra 原生 tool approval，以及工具内部调用 ctx.requestApproval；
+ * - 审批快照存 LibSQL，可跨重启恢复。
  */
 import { Mastra } from '@mastra/core'
 import type { Agent } from '@mastra/core/agent'
@@ -18,6 +22,7 @@ import { createRoleAgents } from './agents'
 import { chunkToTimelineEvent } from './events'
 import { createDeepSeekModel, deepSeekProviderOptions } from './model'
 import { createMastraTools } from './tools'
+import { createPublicationWorkflow } from './workflows'
 
 export interface MastraHostDeps {
   /** 每次工具执行都重新取上下文：项目状态在暂停 / 接管期间会被改写 */
@@ -38,11 +43,19 @@ export interface MastraRunOptions {
   maxSteps: number
   /** 追加的排版 skill */
   skills?: readonly AgentSkill[]
+  /** agent：总编辑自由编排；workflow：标准出版流程 + 人工审阅 */
+  mode?: 'agent' | 'workflow'
 }
 
 interface PendingApproval {
   toolName: string
   resolve: (decision: { approved: boolean; reason?: string }) => void
+}
+
+interface StreamLike {
+  fullStream: AsyncIterable<unknown>
+  runId?: string
+  result?: Promise<{ status?: string }>
 }
 
 const MAX_DETAIL = 400
@@ -75,9 +88,11 @@ export class MastraHost {
 
     const skills = options.skills ?? []
     const layout = resolveLayoutHint(skills)
+    const mode = options.mode ?? 'agent'
     const tools = createMastraTools(this.deps.tools ?? AGENT_TOOLS, {
-      getContext: () => ({ ...this.deps.getContext(), layout }),
-      emit: this.deps.emit
+      getContext: () => this.wrapContext(layout),
+      emit: this.deps.emit,
+      approvalPolicy: mode === 'workflow' ? 'context' : 'mastra'
     })
     const model = createDeepSeekModel({
       apiKey: options.apiKey,
@@ -85,14 +100,29 @@ export class MastraHost {
       baseUrl: options.baseUrl
     })
     const roles = createRoleAgents({ model, tools, skills })
+    const workflow =
+      mode === 'workflow'
+        ? createPublicationWorkflow({
+            editor: roles.editor,
+            editorial: roles.editorial,
+            design: roles.design,
+            emit: (event) => this.deps.emit(event),
+            requestReview: async (summary) => {
+              const decision = await this.waitForApproval('review', '人工审阅', summary)
+              return { approved: decision.approved, note: decision.reason }
+            },
+            maxSteps: options.maxSteps
+          })
+        : null
 
-    // 审批与挂起依赖快照，必须配置 storage
+    // 审批与挂起依赖快照：workflow 必须注册到 Mastra 实例才能拿到 storage
     const mastra = new Mastra({
       agents: {
         'editor-agent': roles.editor,
         'editorial-agent': roles.editorial,
         'design-agent': roles.design
       },
+      workflows: workflow === null ? undefined : ({ 'publication-workflow': workflow } as never),
       storage: new LibSQLStore({
         id: 'pressroom-mastra',
         url: this.deps.storageUrl ?? ':memory:'
@@ -101,9 +131,23 @@ export class MastraHost {
     this.agent = mastra.getAgentById('editor-agent') as Agent
     this.running = true
     this.abort = new AbortController()
-
     this.emit({ kind: 'state', title: 'Agent 状态：planning' })
-    const stream = await this.agent.stream(goal, {
+
+    if (workflow !== null) {
+      const registered = mastra.getWorkflow('publication-workflow') as unknown as {
+        createRun: () => Promise<{
+          runId?: string
+          stream: (input: { inputData: unknown }) => unknown
+          resume: (input: { step?: string; resumeData: unknown }) => unknown
+        }>
+      }
+      const run = await registered.createRun()
+      const stream = run.stream({ inputData: { goal } }) as StreamLike
+      void this.consumeWorkflow(run, stream).finally(() => this.finish())
+      return { runId: run.runId ?? '' }
+    }
+
+    const stream = (await this.agent.stream(goal, {
       maxSteps: options.maxSteps,
       providerOptions: deepSeekProviderOptions({
         thinking: options.thinking,
@@ -135,15 +179,10 @@ export class MastraHost {
           })
         }
       }
-    } as never)
-    const runId = stream.runId
+    } as never)) as unknown as StreamLike
 
-    void this.consume(stream, runId).finally(() => {
-      this.running = false
-      this.abort = null
-    })
-
-    return { runId }
+    void this.consumeAgent(stream, stream.runId ?? '').finally(() => this.finish())
+    return { runId: stream.runId ?? '' }
   }
 
   /** 暂停 / 停止：中止当前流；已挂起的审批一并拒绝 */
@@ -154,12 +193,19 @@ export class MastraHost {
     this.running = false
   }
 
-  /** 人工对挂起的工具调用做出决定 */
-  approve(toolCallId: string, approved: boolean, reason?: string): void {
-    const pending = this.pending.get(toolCallId)
+  /** 人工决定：工具调用审批、工具内部审批、工作流审阅都用这一个入口 */
+  approve(requestId: string, approved: boolean, reason?: string): void {
+    const pending = this.pending.get(requestId)
     if (!pending) return
-    this.pending.delete(toolCallId)
+    this.pending.delete(requestId)
     pending.resolve({ approved, reason })
+    this.emit({
+      kind: 'approval',
+      title: `${pending.toolName}：${approved ? '人工已批准' : '人工已拒绝'}`,
+      detail: reason,
+      status: approved ? 'done' : 'failed',
+      raw: { id: requestId, approved }
+    })
   }
 
   // ------------------------------------------------------------------ 内部
@@ -168,9 +214,36 @@ export class MastraHost {
     this.deps.emit({ id: createId('evt'), at: nowIso(), ...event })
   }
 
-  private async consume(stream: unknown, runId: string): Promise<void> {
+  private finish(): void {
+    this.running = false
+    this.abort = null
+  }
+
+  /** 注入版式提示，并把工具内部的 requestApproval 变成真实挂起 */
+  private wrapContext(layout: ReturnType<typeof resolveLayoutHint>): ToolContext {
+    const base = this.deps.getContext()
+    return {
+      ...base,
+      layout,
+      emit: (event) => this.deps.emit({ id: createId('evt'), at: nowIso(), ...event }),
+      requestApproval: async (request) => {
+        const requestId = createId('appr')
+        this.emit({
+          kind: 'approval',
+          title: `需要确认：${request.title}`,
+          detail: request.message,
+          status: 'pending',
+          raw: { id: requestId, ...request }
+        })
+        const decision = await this.waitForApproval(requestId, request.title)
+        return decision.approved
+      }
+    }
+  }
+
+  private async consumeAgent(stream: StreamLike, runId: string): Promise<void> {
     this.emit({ kind: 'state', title: 'Agent 状态：running' })
-    let current = stream as { fullStream: AsyncIterable<unknown>; runId: string }
+    let current = stream
 
     try {
       while (true) {
@@ -200,27 +273,78 @@ export class MastraHost {
               toolCallId: approval.toolCallId,
               reason: decision.reason ?? '人工拒绝'
             })
-        current = next as typeof current
+        current = next as unknown as StreamLike
       }
       this.emit({ kind: 'state', title: 'Agent 状态：completed' })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const aborted = message === 'paused' || message === 'cancelled'
-      this.emit({
-        kind: aborted ? 'state' : 'error',
-        title: aborted ? `Agent 状态：${message}` : 'Agent 运行失败',
-        detail: aborted ? undefined : message,
-        status: aborted ? 'skipped' : 'failed'
-      })
+      this.reportFailure(error)
     }
   }
 
-  private waitForApproval(
-    toolCallId: string,
-    toolName: string
-  ): Promise<{ approved: boolean; reason?: string }> {
-    return new Promise((resolve) => {
-      this.pending.set(toolCallId, { toolName, resolve })
+  private async consumeWorkflow(
+    run: { resume: (input: { step?: string; resumeData: unknown }) => unknown },
+    stream: StreamLike
+  ): Promise<void> {
+    this.emit({ kind: 'state', title: 'Agent 状态：running' })
+    let current: StreamLike | null = stream
+
+    try {
+      while (current !== null) {
+        for await (const chunk of current.fullStream) {
+          const timelineEvent = chunkToTimelineEvent(chunk)
+          if (timelineEvent) this.deps.emit(timelineEvent)
+        }
+        const result = current.result === undefined ? undefined : await current.result
+        if (result?.status !== 'suspended') break
+
+        this.emit({ kind: 'state', title: 'Agent 状态：waiting_human（人工审阅）' })
+        const decision = await this.waitForApproval('review', '人工审阅')
+        this.emit({ kind: 'state', title: 'Agent 状态：running' })
+        const next = run.resume({
+          step: 'review',
+          resumeData: { approved: decision.approved, note: decision.reason }
+        })
+        current = isStreamLike(next) ? next : null
+        if (current === null) {
+          await Promise.resolve(next)
+          break
+        }
+      }
+      this.emit({ kind: 'state', title: 'Agent 状态：completed' })
+    } catch (error) {
+      this.reportFailure(error)
+    }
+  }
+
+  private reportFailure(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    const aborted = message === 'paused' || message === 'cancelled'
+    this.emit({
+      kind: aborted ? 'state' : 'error',
+      title: aborted ? `Agent 状态：${message}` : 'Agent 运行失败',
+      detail: aborted ? undefined : message,
+      status: aborted ? 'skipped' : 'failed'
     })
   }
+
+  private waitForApproval(
+    requestId: string,
+    toolName: string,
+    detail?: string
+  ): Promise<{ approved: boolean; reason?: string }> {
+    if (detail !== undefined) {
+      this.emit({ kind: 'state', title: `等待人工确认：${toolName}` })
+    }
+    return new Promise((resolve) => {
+      this.pending.set(requestId, { toolName, resolve })
+    })
+  }
+}
+
+function isStreamLike(value: unknown): value is StreamLike {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { fullStream?: unknown }).fullStream === 'object'
+  )
 }

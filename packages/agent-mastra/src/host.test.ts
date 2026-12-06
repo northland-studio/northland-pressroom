@@ -40,7 +40,22 @@ function chunk(delta: Record<string, unknown>, finishReason: string | null): unk
   }
 }
 
-function respond(res: ServerResponse, turn: Turn): void {
+function respond(res: ServerResponse, turn: Turn, streaming: boolean): void {
+  if (!streaming) {
+    const content = turn.kind === 'text' ? turn.text : ''
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        created: 1,
+        model: 'deepseek-flash',
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      })
+    )
+    return
+  }
   if (turn.kind === 'text') {
     sse(res, [
       chunk({ role: 'assistant', content: turn.text }, null),
@@ -81,12 +96,10 @@ beforeAll(async () => {
     req.on('data', (part: Buffer) => chunks.push(part))
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8')
-      requests.push({
-        authorization: req.headers.authorization,
-        body: raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {}
-      })
+      const body = raw.length > 0 ? (JSON.parse(raw) as Record<string, unknown>) : {}
+      requests.push({ authorization: req.headers.authorization, body })
       const turn = script[Math.min(requests.length - 1, script.length - 1)]
-      respond(res, turn ?? { kind: 'text', text: 'ok' })
+      respond(res, turn ?? { kind: 'text', text: 'ok' }, body['stream'] === true)
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -167,6 +180,30 @@ describe('MastraHost', () => {
     expect(
       events.some((event) => event.kind === 'tool' && event.title === '调用 get_project')
     ).toBe(true)
+  })
+
+  it('工作流模式：计划 → 跳过素材 → 排版 → 人工审阅挂起 → 批准后完成', async () => {
+    requests.length = 0
+    script = [
+      { kind: 'text', text: '{"needsResearch": false, "summary": "直接排版"}' },
+      { kind: 'text', text: '排版完成' }
+    ]
+    const events: AgentTimelineEvent[] = []
+    const host = new MastraHost({
+      getContext: context,
+      emit: (event) => events.push(event),
+      tools: [toolNamed('get_project', [])]
+    })
+
+    await host.start('制作今天的日报', { ...runOptions(), mode: 'workflow' })
+    await waitFor(() => events.some((event) => event.title.includes('waiting_human')))
+    expect(events.some((event) => event.title === '任务理解与计划')).toBe(true)
+    expect(events.some((event) => event.title.includes('按计划跳过'))).toBe(true)
+    expect(events.some((event) => event.title === '版面规划与排版执行')).toBe(true)
+
+    host.approve('review', true)
+    await waitFor(() => events.some((event) => event.title === 'Agent 状态：completed'))
+    expect(events.some((event) => event.title === '人工审阅通过')).toBe(true)
   })
 
   it('高风险工具挂起等待人工批准，批准后继续执行', async () => {
