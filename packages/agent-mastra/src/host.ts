@@ -159,6 +159,8 @@ export class MastraHost {
   private stopReason: 'paused' | 'cancelled' | null = null
   private restoring = false
   private resuming = false
+  private reasoningText = ''
+  private outputText = ''
   private readonly pending = new Map<string, PendingApproval>()
   private readonly restored = new Map<string, RestoredApproval>()
 
@@ -170,6 +172,58 @@ export class MastraHost {
       this.deps.emit(event)
     } catch (error) {
       console.error('[agent] 事件推送失败', error)
+    }
+  }
+
+  /**
+   * 把一个 stream chunk 变成 0~1 条时间线事件。
+   *
+   * 推理与输出是增量 chunk：这里按块累积，结束（或流收尾）时一次性发出，
+   * 避免几百条 delta 事件刷屏；渲染层把它们渲染成可展开 / 收回的折叠块。
+   */
+  private collect(chunk: unknown): AgentTimelineEvent[] {
+    const type = (chunk as { type?: string }).type
+    const payload = (chunk as { payload?: Record<string, unknown> }).payload
+    const text = typeof payload?.['text'] === 'string' ? payload['text'] : ''
+
+    if (type === 'reasoning-delta') {
+      this.reasoningText += text
+      return []
+    }
+    if (type === 'text-delta') {
+      this.outputText += text
+      return []
+    }
+    if (type === 'reasoning-end') return this.flushFold('reasoning')
+    if (type === 'text-end') return this.flushFold('output')
+
+    const timelineEvent = chunkToTimelineEvent(chunk)
+    return timelineEvent === null ? [] : [timelineEvent]
+  }
+
+  /** 把累积的推理 / 输出文本发成一条可折叠事件 */
+  private flushFold(kind: 'reasoning' | 'output'): AgentTimelineEvent[] {
+    const reasoning = kind === 'reasoning'
+    const text = (reasoning ? this.reasoningText : this.outputText).trim()
+    if (reasoning) this.reasoningText = ''
+    else this.outputText = ''
+    if (text.length === 0) return []
+    return [
+      {
+        id: createId('evt'),
+        at: nowIso(),
+        kind: 'model',
+        title: reasoning ? '模型思考过程' : '模型输出',
+        detail: text,
+        status: 'done',
+        raw: { fold: true, kind, text }
+      }
+    ]
+  }
+
+  private flushAllFolds(): void {
+    for (const event of [...this.flushFold('reasoning'), ...this.flushFold('output')]) {
+      this.push(event)
     }
   }
 
@@ -677,8 +731,7 @@ export class MastraHost {
             type === 'tool-call-approval' && payload?.['toolCallId'] !== undefined
           // 审批事件由 waitForApproval 统一发出（带 pending 标记），这里不再重复进时间线
           if (!isApproval) {
-            const timelineEvent = chunkToTimelineEvent(chunk)
-            if (timelineEvent) this.push(timelineEvent)
+            for (const event of this.collect(chunk)) this.push(event)
           }
           if (isApproval) {
             approval = {
@@ -689,7 +742,10 @@ export class MastraHost {
             break
           }
         }
-        if (!approval || !this.agent) break
+        if (!approval || !this.agent) {
+          this.flushAllFolds()
+          break
+        }
 
         this.emit({ kind: 'state', title: `Agent 状态：waiting_human（${approval.toolName}）` })
         const decision = await this.waitForApproval(approval.toolCallId, {
@@ -728,12 +784,12 @@ export class MastraHost {
       while (current !== null) {
         let summary = ''
         for await (const chunk of current.fullStream) {
-          const timelineEvent = chunkToTimelineEvent(chunk)
-          if (timelineEvent) this.push(timelineEvent)
+          for (const event of this.collect(chunk)) this.push(event)
           const payload = (chunk as { payload?: Record<string, unknown> }).payload
           const suspendPayload = payload?.['suspendPayload'] as { summary?: string } | undefined
           if (typeof suspendPayload?.summary === 'string') summary = suspendPayload.summary
         }
+        this.flushAllFolds()
         const result = current.result === undefined ? undefined : await current.result
         if (result?.status !== 'suspended') break
 

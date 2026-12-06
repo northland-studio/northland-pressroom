@@ -189,6 +189,48 @@ export default function PropertiesPanel(): JSX.Element {
               <option value="justify">两端对齐</option>
             </select>
           </div>
+
+          {element.type === 'Image' && (
+            <>
+              <div className="field">
+                <label>填充</label>
+                <select
+                  value={element.style.objectFit ?? 'cover'}
+                  onChange={(event) =>
+                    patchStyle({ objectFit: event.target.value as 'cover' | 'contain' | 'fill' })
+                  }
+                >
+                  <option value="cover">覆盖（裁切填满）</option>
+                  <option value="contain">适应（完整显示）</option>
+                  <option value="fill">拉伸（变形填满）</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>缩放</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={500}
+                  step={5}
+                  value={element.style.imageScale ?? 100}
+                  onChange={(event) => {
+                    const imageScale = Number(event.target.value)
+                    // 输入框被清空时 Number('') 是 0：非法值不写入项目
+                    if (!Number.isFinite(imageScale) || imageScale < 10 || imageScale > 500) return
+                    patchStyle({ imageScale })
+                  }}
+                />
+                <span style={{ color: 'var(--text-3)' }}>%</span>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => patchStyle({ imageScale: 100 })}
+                  title="恢复 100%"
+                >
+                  重置
+                </button>
+              </div>
+            </>
+          )}
         </>
       )}
 

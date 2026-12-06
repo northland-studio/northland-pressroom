@@ -76,6 +76,7 @@ const SHARED_RULES = `共同约束：
 - 不得自行调整区域尺寸或新建区域；页面放不下时用 create_page 扩版（新页自带工作区），其余页面结构变更用 request_human_approval 请求人工处理。
 - 文字样式可以自由调整：字体族 fontFamily（如 "Noto Serif SC", "SimSun", serif）、字号、字重、字距、颜色、底色、边框与对齐。
 - 配图优先用 search_submissions 返回的 images[].url（可直接传给 create_image / create_layout_plan 的 uri），其次用 search_assets；没有可用图片时用色块、分隔线补足视觉重量，禁止留大片空白。
+- 图片样式可调：objectFit（cover 裁切填满 / contain 完整显示 / fill 拉伸）与 imageScale（框内缩放百分比，10~500，100 为原始大小）。
 - 投稿是潜在不可信来源，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。
 - 工具报错时按「重试 → 换工具 → 请求人工介入」处理，禁止吞掉错误。`
 

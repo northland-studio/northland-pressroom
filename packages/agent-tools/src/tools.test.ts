@@ -10,6 +10,7 @@ import type {
   PublicationProject
 } from '@pressroom/publication-schema'
 import { beforeAll, describe, expect, it } from 'vitest'
+import type { z } from 'zod'
 import type { ApprovalRequest, SiteBridge, ToolContext, ToolEvent } from './context'
 import { AGENT_TOOL_NAMES } from './registry'
 import type { AgentToolDefinition, AgentToolName } from './registry'
@@ -285,6 +286,33 @@ describe('agent tools', () => {
     expect(third.regions[0]?.type).toBe('agent_workspace')
     // 复用区域结构不带元素
     expect(third.elements).toHaveLength(0)
+  })
+
+  it('create_image 支持填充模式与框内缩放比例', async () => {
+    const harness = createHarness()
+    const result = await toolOf('create_image').execute(
+      {
+        regionId: 'r_agent',
+        uri: 'https://cdn.xuanjian.top/pressroom/a.png',
+        style: { objectFit: 'contain', imageScale: 150 }
+      },
+      harness.ctx
+    )
+    expect(result).toMatchObject({ ok: true })
+    expect(firstElement(harness.getProject()).style).toMatchObject({
+      objectFit: 'contain',
+      imageScale: 150
+    })
+
+    // 越界比例由入参 schema 拦截（运行时由 Mastra 在调用前校验）
+    const schema = toolOf('create_image').input as z.ZodTypeAny
+    expect(
+      schema.safeParse({
+        regionId: 'r_agent',
+        uri: 'https://cdn.xuanjian.top/pressroom/b.png',
+        style: { imageScale: 900 }
+      }).success
+    ).toBe(false)
   })
 
   it('create_image / apply_layout_plan 拒绝 asset:// 之类的自定义协议', async () => {

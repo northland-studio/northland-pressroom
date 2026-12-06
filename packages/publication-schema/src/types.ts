@@ -83,6 +83,8 @@ export interface ElementStyle {
   borderRadius?: number
   opacity?: number
   objectFit?: 'cover' | 'contain' | 'fill'
+  /** 图片在框内的缩放比例（百分比，100 为原始大小）；配合 objectFit 使用 */
+  imageScale?: number
 }
 
 export interface PublicationElement {

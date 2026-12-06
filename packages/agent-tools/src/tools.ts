@@ -353,6 +353,8 @@ const textStyleSchema = z.object({
 
 const imageStyleSchema = z.object({
   objectFit: z.enum(['cover', 'contain', 'fill']).optional(),
+  /** 图片在框内的缩放比例（百分比，100 为原始大小，10~500） */
+  imageScale: z.number().min(10).max(500).optional(),
   borderColor: z.string().optional(),
   borderWidth: z.number().min(0).optional(),
   borderRadius: z.number().min(0).optional(),
@@ -448,6 +450,8 @@ const lenientPlanItemSchema = z.object({
   uri: z.string().optional(),
   url: z.string().optional(),
   sourceRefId: z.string().optional(),
+  objectFit: z.enum(['cover', 'contain', 'fill']).optional(),
+  imageScale: z.number().min(10).max(500).optional(),
   fontFamily: z.string().optional(),
   fontSize: z.number().positive().optional(),
   fontWeight: z.number().optional(),
@@ -465,6 +469,8 @@ interface PlanItem {
   content?: string
   uri?: string
   sourceRefId?: string
+  objectFit?: 'cover' | 'contain' | 'fill'
+  imageScale?: number
   fontFamily?: string
   fontSize?: number
   fontWeight?: number
@@ -486,6 +492,8 @@ function normalizePlanItem(raw: z.infer<typeof lenientPlanItemSchema>): PlanItem
     content: raw.content ?? raw.text,
     uri: raw.uri ?? raw.url,
     sourceRefId: raw.sourceRefId,
+    objectFit: raw.objectFit,
+    imageScale: raw.imageScale,
     fontFamily: raw.fontFamily,
     fontSize: raw.fontSize,
     fontWeight: raw.fontWeight,
@@ -507,7 +515,13 @@ const planSpecSchema = z.object({
   y: z.number(),
   width: z.number().positive(),
   height: z.number().positive(),
-  style: textStyleSchema.partial().extend({ objectFit: z.enum(['cover', 'contain', 'fill']).optional() }).optional(),
+  style: textStyleSchema
+    .partial()
+    .extend({
+      objectFit: z.enum(['cover', 'contain', 'fill']).optional(),
+      imageScale: z.number().min(10).max(500).optional()
+    })
+    .optional(),
   sourceRef: z.string().nullable().optional()
 })
 
@@ -1244,6 +1258,8 @@ function planStyleOverrides(item: PlanItem): ElementStyle {
   if (item.borderWidth !== undefined) style.borderWidth = item.borderWidth
   if (item.borderRadius !== undefined) style.borderRadius = item.borderRadius
   if (item.textAlign !== undefined) style.textAlign = item.textAlign
+  if (item.objectFit !== undefined) style.objectFit = item.objectFit
+  if (item.imageScale !== undefined) style.imageScale = item.imageScale
   return style
 }
 

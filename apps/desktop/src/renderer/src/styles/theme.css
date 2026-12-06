@@ -895,6 +895,28 @@ textarea {
   word-break: break-all;
 }
 
+.timeline-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.timeline-fold > summary::before {
+  content: '▸ ';
+  color: var(--text-3);
+}
+
+.timeline-fold[open] > summary::before {
+  content: '▾ ';
+}
+
+.timeline-fold .detail {
+  margin-top: 4px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
 .human-control {
   margin: 8px;
   padding: 6px 10px;

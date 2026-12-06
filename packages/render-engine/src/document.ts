@@ -158,6 +158,13 @@ function geometryDeclarations(element: PublicationElement): string[] {
   ]
 }
 
+/** 图片缩放比例：百分比换算成倍数，限制在 10%~500%，缺省 1 */
+export function imageScaleOf(style: ElementStyle): number {
+  const raw = style.imageScale
+  if (raw === undefined || !Number.isFinite(raw)) return 1
+  return Math.min(Math.max(raw, 10), 500) / 100
+}
+
 function styleDeclarations(style: ElementStyle, withBorder = true): string[] {
   const out: string[] = []
   if (style.fontFamily !== undefined) out.push(`font-family: ${cssValue(style.fontFamily)}`)
@@ -210,7 +217,14 @@ function renderElement(
     case 'Image': {
       const uri = resolveImageUri(element, project)
       const src = uri.length > 0 ? ` src="${escapeHtml(uri)}"` : ''
-      return `<img ${attributes}${src} alt="" style="${style(['display: block'])}">`
+      // 缩放比例：框本身不变，图片在框内按比例放大 / 缩小（框 overflow: hidden 负责裁切）
+      const scale = imageScaleOf(element.style)
+      const extra = ['display: block']
+      if (scale !== 1) {
+        extra.push(`transform: rotate(${num(element.rotation)}deg) scale(${scale})`)
+        extra.push('transform-origin: center center')
+      }
+      return `<img ${attributes}${src} alt="" style="${style(extra)}">`
     }
     case 'Shape':
       return `<div ${attributes} style="${style()}"></div>`

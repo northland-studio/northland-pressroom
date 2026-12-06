@@ -36,6 +36,23 @@ export default function AgentPanel(): JSX.Element {
     return window.pressroom.agent.onEvent(pushAgentEvent)
   }, [pushAgentEvent])
 
+  // 控件状态以时间线为准：completed / failed / cancelled / paused 之后必须解除「运行中」，
+  // 否则按钮和指令输入框会一直停在禁用状态
+  useEffect(() => {
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.kind !== 'state' || !event.title.startsWith('Agent 状态：')) continue
+      const status = event.title.slice('Agent 状态：'.length)
+      const finished =
+        status.startsWith('completed') ||
+        status.startsWith('failed') ||
+        status.startsWith('cancelled') ||
+        status.startsWith('paused')
+      setAgentRunning(!finished)
+      return
+    }
+  }, [events, setAgentRunning])
+
   // 重启后把本地状态库里仍挂起的运行与待审批项挂回时间线（每次挂载只做一次）
   // 运行中不恢复：同一次运行被两处 resume 会写坏状态库
   const restoredRef = useRef(false)
@@ -119,18 +136,31 @@ export default function AgentPanel(): JSX.Element {
       <div className="agent-panel">
         <div className="agent-timeline">
           {events.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
-          {events.map((event) => (
-            <div key={event.id} className="timeline-item" data-status={event.status ?? 'pending'}>
-              <span className="dot" />
-              <div style={{ minWidth: 0 }}>
-                <div className="title">{event.title}</div>
-                {event.detail && <div className="detail">{event.detail}</div>}
-                {debugMode && event.raw !== undefined && (
-                  <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
-                )}
+          {events.map((event) => {
+            const fold = (event.raw as { fold?: boolean } | undefined)?.fold === true
+            return (
+              <div key={event.id} className="timeline-item" data-status={event.status ?? 'pending'}>
+                <span className="dot" />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  {fold ? (
+                    // 模型思考 / 输出：全模式可见，默认收起，点击展开
+                    <details className="timeline-fold">
+                      <summary>{event.title}</summary>
+                      <div className="detail">{event.detail}</div>
+                    </details>
+                  ) : (
+                    <>
+                      <div className="title">{event.title}</div>
+                      {event.detail && <div className="detail">{event.detail}</div>}
+                    </>
+                  )}
+                  {debugMode && event.raw !== undefined && (
+                    <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
 
         {/* 底部固定控制台：待确认、指令输入与运行控制始终可见，不会被时间线挤出可视区 */}

@@ -486,7 +486,12 @@ export default function CanvasView(): JSX.Element {
                           style={{
                             width: '100%',
                             height: '100%',
-                            objectFit: element.style.objectFit ?? 'cover'
+                            objectFit: element.style.objectFit ?? 'cover',
+                            transform:
+                              element.style.imageScale !== undefined &&
+                              Number.isFinite(element.style.imageScale)
+                                ? `scale(${Math.min(Math.max(element.style.imageScale, 10), 500) / 100})`
+                                : undefined
                           }}
                         />
                       ) : (
