@@ -46,19 +46,29 @@ export default function AgentPanel(): JSX.Element {
 
   const pending = useMemo<PendingApproval[]>(() => {
     const done = new Set(resolved)
-    const list: PendingApproval[] = []
+    const byId = new Map<string, PendingApproval>()
     for (const event of events) {
       if (event.kind !== 'approval') continue
-      const raw = event.raw as { id?: string; approved?: boolean } | undefined
+      const raw = event.raw as
+        | { id?: string; approved?: boolean; pending?: boolean; toolName?: string }
+        | undefined
       const id = raw?.id
       if (!id) continue
       if (raw?.approved !== undefined) {
         done.add(id)
+        byId.delete(id)
         continue
       }
-      if (!done.has(id)) list.push({ id, title: event.title, detail: event.detail })
+      // 只有宿主明确标记 pending 的事件才渲染按钮（时间线里的原始 chunk 事件不渲染）
+      if (raw?.pending !== true) continue
+      if (done.has(id) || byId.has(id)) continue
+      byId.set(id, {
+        id,
+        title: raw.toolName ?? event.title,
+        detail: event.detail
+      })
     }
-    return list
+    return [...byId.values()]
   }, [events, resolved])
 
   const call = async (action: () => Promise<unknown>): Promise<void> => {
@@ -129,28 +139,31 @@ export default function AgentPanel(): JSX.Element {
             <div key={approval.id} className="timeline-item approval" data-status="running">
               <span className="dot" />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="title">需要确认：{approval.title}</div>
-                {approval.detail && <div className="detail">{approval.detail}</div>}
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => {
-                      setResolved((prev) => [...prev, approval.id])
-                      void call(() => window.pressroom.agent.approve(approval.id, true))
-                    }}
-                  >
-                    允许
-                  </button>
-                  <button
-                    className="btn btn-danger"
-                    onClick={() => {
-                      setResolved((prev) => [...prev, approval.id])
-                      void call(() => window.pressroom.agent.approve(approval.id, false))
-                    }}
-                  >
-                    拒绝
-                  </button>
+                {/* 按钮放在标题行：详情再长也不会把「允许 / 拒绝」挤出可视区 */}
+                <div className="approval-head">
+                  <div className="title">需要确认：{approval.title}</div>
+                  <div className="approval-actions">
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => {
+                        setResolved((prev) => [...prev, approval.id])
+                        void call(() => window.pressroom.agent.approve(approval.id, true))
+                      }}
+                    >
+                      允许
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => {
+                        setResolved((prev) => [...prev, approval.id])
+                        void call(() => window.pressroom.agent.approve(approval.id, false))
+                      }}
+                    >
+                      拒绝
+                    </button>
+                  </div>
                 </div>
+                {approval.detail && <div className="detail approval-detail">{approval.detail}</div>}
               </div>
             </div>
           ))}

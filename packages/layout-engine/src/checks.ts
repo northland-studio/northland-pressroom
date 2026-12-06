@@ -215,12 +215,22 @@ function looksLikeAssetId(content: string): boolean {
   return ASSET_ID_PATTERN.test(content.trim())
 }
 
-/** 只做形态判断，不发起任何网络或文件请求 */
+/**
+ * 只做形态判断，不发起任何网络或文件请求。
+ * 自定义协议（asset:// 之类）一律判为不可用：渲染进程 CSP 会拒绝加载，插进去就是空白图。
+ */
 function isPlausibleImageReference(content: string): boolean {
   const value = content.trim().toLowerCase()
   if (value.length === 0) return false
-  if (value.startsWith('http://') || value.startsWith('https://')) return true
-  if (value.startsWith('data:image/') || value.startsWith('file://')) return true
+  // 协议名至少两个字符，避免把 Windows 盘符（C:\...）当成协议
+  if (/^[a-z][a-z0-9+.-]+:/.test(value)) {
+    return (
+      value.startsWith('http://') ||
+      value.startsWith('https://') ||
+      value.startsWith('data:image/') ||
+      value.startsWith('file://')
+    )
+  }
   const path = value.split(/[?#]/)[0] ?? ''
   return IMAGE_EXTENSIONS.some((extension) => path.endsWith(extension))
 }

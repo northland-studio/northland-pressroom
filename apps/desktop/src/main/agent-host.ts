@@ -11,6 +11,7 @@ import { selectSkills, type AgentTimelineEvent } from '@pressroom/agent-core'
 import { MastraHost } from '@pressroom/agent-mastra'
 import type { RestoreSummary } from '@pressroom/agent-mastra'
 import type { SiteBridge, ToolContext } from '@pressroom/agent-tools'
+import { isUsableImageUri } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { DeepSeekProvider } from '@pressroom/model-provider'
 import type { ModelProvider } from '@pressroom/model-provider'
@@ -176,6 +177,8 @@ export class AgentHost {
         const keyword = query.trim().toLowerCase()
         return (this.project?.assets ?? [])
           .filter((asset) => !keyword || asset.name.toLowerCase().includes(keyword))
+          // 不可渲染的地址（asset:// 之类）不暴露给 Agent，避免插进去变成空白图
+          .filter((asset) => isUsableImageUri(asset.uri))
           .map((asset) => ({
             id: asset.id,
             name: asset.name,

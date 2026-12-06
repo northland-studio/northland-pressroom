@@ -173,7 +173,9 @@ export class MastraHost {
 
   /** 启动一次运行；返回 Mastra 的 runId */
   async start(goal: string, options: MastraRunOptions): Promise<{ runId: string }> {
-    if (this.running) throw new Error('Agent 已在运行')
+    if (this.running) {
+      throw new Error('Agent 正在运行（可能正在等待人工确认），请先处理待确认项或点击停止')
+    }
 
     const runtime = await this.prepare(options)
     const mode = options.mode ?? 'agent'
@@ -509,6 +511,8 @@ export class MastraHost {
       status: 'pending',
       raw: {
         id: approval.id,
+        pending: true,
+        kind: approval.kind,
         toolName: approval.toolName,
         runId: approval.runId,
         toolCallId: approval.toolCallId,
@@ -583,13 +587,6 @@ export class MastraHost {
       emit: (event) => this.deps.emit({ id: createId('evt'), at: nowIso(), ...event }),
       requestApproval: async (request) => {
         const requestId = createId('appr')
-        this.emit({
-          kind: 'approval',
-          title: `需要确认：${request.title}`,
-          detail: request.message,
-          status: 'pending',
-          raw: { id: requestId, ...request }
-        })
         const decision = await this.waitForApproval(requestId, {
           kind: 'context',
           toolName: request.title,
@@ -608,15 +605,20 @@ export class MastraHost {
       while (true) {
         let approval: { toolCallId: string; toolName: string; args?: unknown } | null = null
         for await (const chunk of current.fullStream) {
-          const timelineEvent = chunkToTimelineEvent(chunk)
-          if (timelineEvent) this.deps.emit(timelineEvent)
           const type = (chunk as { type?: string }).type
           const payload = (chunk as { payload?: Record<string, unknown> }).payload
-          if (type === 'tool-call-approval' && payload?.['toolCallId'] !== undefined) {
+          const isApproval =
+            type === 'tool-call-approval' && payload?.['toolCallId'] !== undefined
+          // 审批事件由 waitForApproval 统一发出（带 pending 标记），这里不再重复进时间线
+          if (!isApproval) {
+            const timelineEvent = chunkToTimelineEvent(chunk)
+            if (timelineEvent) this.deps.emit(timelineEvent)
+          }
+          if (isApproval) {
             approval = {
-              toolCallId: String(payload['toolCallId']),
-              toolName: String(payload['toolName'] ?? '工具'),
-              args: payload['args']
+              toolCallId: String(payload?.['toolCallId']),
+              toolName: String(payload?.['toolName'] ?? '工具'),
+              args: payload?.['args']
             }
             break
           }
@@ -670,15 +672,7 @@ export class MastraHost {
         if (result?.status !== 'suspended') break
 
         this.emit({ kind: 'state', title: 'Agent 状态：waiting_human（人工审阅）' })
-        // 工作流审阅不走工具审批 chunk，pending 事件由这里补发，渲染层才能给出「允许 / 拒绝」
         const requestId = `review:${run.runId ?? this.currentRunId}`
-        this.emit({
-          kind: 'approval',
-          title: '需要确认：人工审阅',
-          detail: summary.length > 0 ? summary : undefined,
-          status: 'pending',
-          raw: { id: requestId, toolName: '人工审阅' }
-        })
         const decision = await this.waitForApproval(requestId, {
           kind: 'review',
           toolName: '人工审阅',
@@ -736,6 +730,22 @@ export class MastraHost {
       detail: meta.detail
     })
     this.journal?.updateRun(this.currentRunId, 'waiting_human')
+    // 统一发一条带 pending 标记的审批事件：渲染层据此渲染「允许 / 拒绝」，
+    // 不再依赖 Mastra chunk 的 payload 形状
+    this.emit({
+      kind: 'approval',
+      title: `需要确认：${meta.toolName}`,
+      detail: meta.detail,
+      status: 'pending',
+      raw: {
+        id: requestId,
+        pending: true,
+        kind: meta.kind,
+        toolName: meta.toolName,
+        runId: this.currentRunId,
+        toolCallId: meta.toolCallId
+      }
+    })
     return new Promise((resolve) => {
       this.pending.set(requestId, { toolName: meta.toolName, runId: this.currentRunId, resolve })
     })

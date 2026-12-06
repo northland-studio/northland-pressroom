@@ -907,21 +907,23 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
 }
 
 .agent-timeline {
-  flex: 1 1 auto;
-  min-height: 96px;
+  flex: 1 1 0;
+  min-height: 0;
   overflow: auto;
 }
 
 .agent-console {
-  position: sticky;
-  bottom: -8px;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 75%;
+  overflow: auto;
   padding: 8px 0;
   background: var(--chrome-1);
   border-top: 1px solid var(--line);
@@ -935,6 +937,31 @@ textarea {
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--accent-soft);
+}
+
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.approval-head .title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.approval-detail {
+  max-height: 4.5em;
+  overflow: auto;
 }
 
 .agent-console .agent-controls {

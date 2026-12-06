@@ -394,6 +394,19 @@ describe('layout-engine programmatic checks', () => {
     expect(results[0]?.elementIds).toEqual(['el_bad'])
   })
 
+  it('broken_image：自定义协议（asset://）即使带图片扩展名也判为不可用', () => {
+    const project = build(
+      [region()],
+      [
+        element({ id: 'el_asset', type: 'Image', content: 'asset://NORTHLAND.png' }),
+        element({ id: 'el_file', type: 'Image', x: 300, y: 10, content: 'file:///C:/a.png' }),
+        element({ id: 'el_drive', type: 'Image', x: 600, y: 10, content: 'C:\\images\\a.png' })
+      ]
+    )
+    const results = checkBrokenImage(project)
+    expect(results.map((item) => item.elementIds?.join())).toEqual(['el_asset'])
+  })
+
   it('text_overflow：估算高度超出框高', () => {
     const project = build(
       [region()],

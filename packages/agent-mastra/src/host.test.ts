@@ -236,6 +236,8 @@ describe('MastraHost', () => {
     expect(executions).toEqual([])
     const toolCallId = String((approval?.raw as { id?: string } | undefined)?.id ?? '')
     expect(toolCallId.length).toBeGreaterThan(0)
+    // 渲染层只给带 pending 标记的事件渲染「允许 / 拒绝」按钮
+    expect((approval?.raw as { pending?: boolean } | undefined)?.pending).toBe(true)
 
     host.approve(toolCallId, true)
     await waitFor(() => events.some((event) => event.title === 'Agent 状态：completed'))

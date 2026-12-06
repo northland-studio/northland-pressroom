@@ -287,6 +287,36 @@ describe('agent tools', () => {
     expect(third.elements).toHaveLength(0)
   })
 
+  it('create_image / apply_layout_plan 拒绝 asset:// 之类的自定义协议', async () => {
+    const harness = createHarness()
+    const rejected = await toolOf('create_image').execute(
+      { regionId: 'r_agent', uri: 'asset://NORTHLAND.png' },
+      harness.ctx
+    )
+    expect(rejected).toMatchObject({ ok: false })
+    expect((rejected as { reason: string }).reason).toContain('图片地址不可用')
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
+
+    const plan = await toolOf('apply_layout_plan').execute(
+      {
+        specs: [
+          {
+            regionId: 'r_agent',
+            type: 'Image',
+            content: 'asset://NORTHLAND.png',
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 200
+          }
+        ]
+      },
+      harness.ctx
+    )
+    expect(plan).toMatchObject({ ok: false })
+    expect(pageOf(harness.getProject()).elements).toHaveLength(0)
+  })
+
   it('search_submissions 提取可直接插图的图片地址', async () => {
     const harness = createHarness()
     harness.setSite({

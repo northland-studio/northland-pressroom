@@ -482,6 +482,7 @@ export default function CanvasView(): JSX.Element {
                         <img
                           src={element.content}
                           alt=""
+                          referrerPolicy="no-referrer"
                           style={{
                             width: '100%',
                             height: '100%',
