@@ -571,6 +571,18 @@ textarea {
   display: none;
 }
 
+/* 占据剩余高度的面板：内容区不再整体滚动，由面板内部自行滚动 */
+.panel.fill {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.panel.fill .panel-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .splitter {
   flex: none;
   background: transparent;
@@ -907,7 +919,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  height: 100%;
+  flex: 1 1 auto;
   min-height: 0;
 }
 
@@ -922,7 +934,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 75%;
+  max-height: 70%;
   overflow: auto;
   padding: 8px 0;
   background: var(--chrome-1);

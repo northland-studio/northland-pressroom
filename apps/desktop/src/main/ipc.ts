@@ -327,6 +327,8 @@ export function registerIpcHandlers(): void {
 
   // 退出时只释放数据库句柄：挂起的运行与待审批项留给下次启动恢复
   app.on('before-quit', () => {
-    void agent.dispose()
+    void agent.dispose().catch((error: unknown) => {
+      console.error('[main] 释放 Agent 状态库失败', error)
+    })
   })
 }

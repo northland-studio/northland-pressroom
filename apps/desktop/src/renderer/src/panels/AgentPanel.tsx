@@ -37,12 +37,13 @@ export default function AgentPanel(): JSX.Element {
   }, [pushAgentEvent])
 
   // 重启后把本地状态库里仍挂起的运行与待审批项挂回时间线（每次挂载只做一次）
+  // 运行中不恢复：同一次运行被两处 resume 会写坏状态库
   const restoredRef = useRef(false)
   useEffect(() => {
-    if (restoredRef.current || !project) return
+    if (restoredRef.current || !project || agentRunning) return
     restoredRef.current = true
     void call(() => window.pressroom.agent.restore(project))
-  }, [project])
+  }, [project, agentRunning])
 
   const pending = useMemo<PendingApproval[]>(() => {
     const done = new Set(resolved)
@@ -103,6 +104,7 @@ export default function AgentPanel(): JSX.Element {
     <Panel
       id="agent"
       title="Agent 时间线"
+      fill
       actions={
         <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontWeight: 400 }}>
           <input
@@ -168,25 +170,7 @@ export default function AgentPanel(): JSX.Element {
             </div>
           ))}
 
-          <textarea
-            className="agent-instruction"
-            rows={3}
-            value={instruction}
-            placeholder={
-              agentRunning
-                ? 'Agent 运行中：暂停或停止后可下达新指令'
-                : '用自然语言告诉 Agent 要做什么，例如「把头条字号调大、换成衬线字体，并补一张投稿配图」'
-            }
-            disabled={!project || agentRunning || humanControl}
-            onChange={(event) => setInstruction(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault()
-                send()
-              }
-            }}
-          />
-
+          {/* 运行控制放在指令输入之前：控制台再挤，按钮也先在可视区里 */}
           <div className="agent-controls">
             <button
               className="btn btn-primary"
@@ -239,6 +223,25 @@ export default function AgentPanel(): JSX.Element {
               撤销 Agent 修改
             </button>
           </div>
+
+          <textarea
+            className="agent-instruction"
+            rows={3}
+            value={instruction}
+            placeholder={
+              agentRunning
+                ? 'Agent 运行中：暂停或停止后可下达新指令'
+                : '用自然语言告诉 Agent 要做什么，例如「把头条字号调大、换成衬线字体，并补一张投稿配图」'
+            }
+            disabled={!project || agentRunning || humanControl}
+            onChange={(event) => setInstruction(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                send()
+              }
+            }}
+          />
 
           <div className="field">
             <label>模型 Key</label>

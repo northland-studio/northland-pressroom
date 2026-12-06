@@ -157,10 +157,21 @@ export class MastraHost {
   private journal: AgentJournal | null = null
   private currentRunId = ''
   private stopReason: 'paused' | 'cancelled' | null = null
+  private restoring = false
+  private resuming = false
   private readonly pending = new Map<string, PendingApproval>()
   private readonly restored = new Map<string, RestoredApproval>()
 
   constructor(private readonly deps: MastraHostDeps) {}
+
+  /** 事件推送绝不能把主进程带崩：窗口已销毁时 webContents.send 会抛异常 */
+  private push(event: AgentTimelineEvent): void {
+    try {
+      this.deps.emit(event)
+    } catch (error) {
+      console.error('[agent] 事件推送失败', error)
+    }
+  }
 
   get isRunning(): boolean {
     return this.running
@@ -189,7 +200,9 @@ export class MastraHost {
       this.workflowRun = run
       this.trackRun(run.runId ?? '', goal, 'workflow')
       const stream = run.stream({ inputData: { goal } }) as StreamLike
-      void this.consumeWorkflow(run, stream).then((status) => this.finish(status))
+      void this.consumeWorkflow(run, stream)
+        .then((status) => this.finish(status))
+        .catch((error: unknown) => this.failRun(error))
       return { runId: run.runId ?? '' }
     }
 
@@ -227,7 +240,9 @@ export class MastraHost {
       }
     } as never)) as unknown as StreamLike
     this.trackRun(stream.runId ?? '', goal, 'agent')
-    void this.consumeAgent(stream, stream.runId ?? '').then((status) => this.finish(status))
+    void this.consumeAgent(stream, stream.runId ?? '')
+      .then((status) => this.finish(status))
+      .catch((error: unknown) => this.failRun(error))
     return { runId: stream.runId ?? '' }
   }
 
@@ -240,44 +255,59 @@ export class MastraHost {
    * - 上次仍在 running 的运行无法续跑，标记为中断并提示用户重新运行。
    */
   async restore(options: MastraRunOptions): Promise<RestoreSummary> {
-    if (this.running) throw new Error('Agent 已在运行')
-    const runtime = await this.prepare(options)
     const summary: RestoreSummary = {
       interrupted: 0,
       approvals: 0,
       persistent: this.storage !== null
     }
-    if (!this.isPersistent) return summary
-
-    for (const run of this.journal?.markInterruptedRuns() ?? []) {
-      summary.interrupted += 1
+    // 本进程正在跑（或正在恢复）时不恢复：同一次运行被两处 resume 会把状态库写坏
+    if (this.running || this.restoring || this.resuming) {
       this.emit({
         kind: 'state',
-        title: `上次运行被中断：${run.goal.slice(0, 40)}`,
-        detail: '应用退出时该运行仍在执行，无法续跑；请重新运行，Agent 会重读当前项目状态。',
+        title: 'Agent 正在运行，本次不恢复挂起状态',
+        detail: '运行结束后可再次点击面板恢复。',
         status: 'skipped'
       })
+      return summary
     }
 
-    const { runs } = await runtime.workflow.listWorkflowRuns({
-      workflowName: 'publication-workflow'
-    })
-    for (const entry of runs) {
-      if (!isRecord(entry)) continue
-      const runId = typeof entry['runId'] === 'string' ? entry['runId'] : ''
-      const snapshot = entry['snapshot']
-      if (runId.length === 0 || snapshotStatus(snapshot) !== 'suspended') continue
-      const id = `review:${runId}`
-      const detail = suspendedSummary(snapshot)
-      this.registerRestored({ id, kind: 'review', runId, toolName: '人工审阅' }, detail)
-      summary.approvals += 1
-    }
+    this.restoring = true
+    try {
+      const runtime = await this.prepare(options)
+      summary.persistent = this.storage !== null
+      if (!this.isPersistent) return summary
 
-    const suspended = await runtime.agent.listSuspendedRuns()
-    for (const run of suspended.runs) {
-      for (const call of run.toolCalls) {
-        if (!call.requiresApproval) continue
-        const id = `tool:${run.runId}:${call.toolCallId ?? ''}`
+      for (const run of this.journal?.markInterruptedRuns() ?? []) {
+        summary.interrupted += 1
+        this.emit({
+          kind: 'state',
+          title: `上次运行被中断：${run.goal.slice(0, 40)}`,
+          detail: '应用退出时该运行仍在执行，无法续跑；请重新运行，Agent 会重读当前项目状态。',
+          status: 'skipped'
+        })
+      }
+
+      const { runs } = await runtime.workflow.listWorkflowRuns({
+        workflowName: 'publication-workflow'
+      })
+      for (const entry of runs) {
+        if (!isRecord(entry)) continue
+        const runId = typeof entry['runId'] === 'string' ? entry['runId'] : ''
+        const snapshot = entry['snapshot']
+        if (runId.length === 0 || snapshotStatus(snapshot) !== 'suspended') continue
+        if (this.ownsRun(runId)) continue
+        const id = `review:${runId}`
+        const detail = suspendedSummary(snapshot)
+        this.registerRestored({ id, kind: 'review', runId, toolName: '人工审阅' }, detail)
+        summary.approvals += 1
+      }
+
+      const suspended = await runtime.agent.listSuspendedRuns()
+      for (const run of suspended.runs) {
+        if (this.ownsRun(run.runId)) continue
+        for (const call of run.toolCalls) {
+          if (!call.requiresApproval) continue
+          const id = `tool:${run.runId}:${call.toolCallId ?? ''}`
         this.registerRestored(
           {
             id,
@@ -292,29 +322,43 @@ export class MastraHost {
       }
     }
 
-    for (const approval of this.journal?.pendingApprovals() ?? []) {
-      if (approval.kind !== 'context' || this.restored.has(approval.id)) continue
-      this.registerRestored(
-        {
-          id: approval.id,
-          kind: 'context',
-          runId: approval.runId,
-          toolName: approval.toolName
-        },
-        approval.detail
-      )
-      summary.approvals += 1
-    }
+      for (const approval of this.journal?.pendingApprovals() ?? []) {
+        if (approval.kind !== 'context' || this.restored.has(approval.id)) continue
+        if (this.ownsRun(approval.runId)) continue
+        this.registerRestored(
+          {
+            id: approval.id,
+            kind: 'context',
+            runId: approval.runId,
+            toolName: approval.toolName
+          },
+          approval.detail
+        )
+        summary.approvals += 1
+      }
 
-    if (summary.approvals > 0) {
-      this.emit({
-        kind: 'state',
-        title: `已恢复 ${summary.approvals} 项待人工确认`,
-        detail: '上次运行在等待确认时退出，可在时间线里继续处理。',
-        status: 'pending'
-      })
+      if (summary.approvals > 0) {
+        this.emit({
+          kind: 'state',
+          title: `已恢复 ${summary.approvals} 项待人工确认`,
+          detail: '上次运行在等待确认时退出，可在时间线里继续处理。',
+          status: 'pending'
+        })
+      }
+      return summary
+    } finally {
+      this.restoring = false
     }
-    return summary
+  }
+
+  /** 这个运行是否由本进程持有（正在跑或正在等人工确认）：恢复时必须跳过 */
+  private ownsRun(runId: string): boolean {
+    if (runId.length === 0) return false
+    if (this.running && runId === this.currentRunId) return true
+    for (const pending of this.pending.values()) {
+      if (pending.runId === runId) return true
+    }
+    return false
   }
 
   /** 暂停 / 停止：中止当前流；已挂起的审批一并拒绝 */
@@ -346,7 +390,19 @@ export class MastraHost {
     this.restored.delete(requestId)
     this.journal?.resolveApproval(requestId, approved, reason)
     this.emitDecision(restored.toolName, requestId, approved, reason)
-    void this.resumeRestored(restored, approved, reason)
+    // 同一次运行只允许一处 resume：重复 resume 会让状态库出现互相覆盖的快照
+    if (this.running || this.resuming || this.ownsRun(restored.runId)) {
+      this.emit({
+        kind: 'error',
+        title: '该运行正在处理中',
+        detail: '已记录你的决定，但当前运行仍在进行，不再重复恢复。',
+        status: 'skipped'
+      })
+      return
+    }
+    void this.resumeRestored(restored, approved, reason).catch((error: unknown) => {
+      console.error('[agent] 恢复运行失败', error)
+    })
   }
 
   /**
@@ -367,7 +423,7 @@ export class MastraHost {
   // ------------------------------------------------------------------ 内部
 
   private emit(event: Omit<AgentTimelineEvent, 'id' | 'at'>): void {
-    this.deps.emit({ id: createId('evt'), at: nowIso(), ...event })
+    this.push({ id: createId('evt'), at: nowIso(), ...event })
   }
 
   private emitDecision(
@@ -392,7 +448,7 @@ export class MastraHost {
     const mode = options.mode ?? 'agent'
     const tools = createMastraTools(this.deps.tools ?? AGENT_TOOLS, {
       getContext: () => this.wrapContext(layout),
-      emit: this.deps.emit,
+      emit: (event) => this.push(event),
       approvalPolicy: mode === 'workflow' ? 'context' : 'mastra'
     })
     const model = createDeepSeekModel({
@@ -406,7 +462,7 @@ export class MastraHost {
       editor: roles.editor,
       editorial: roles.editorial,
       design: roles.design,
-      emit: (event) => this.deps.emit(event),
+      emit: (event) => this.push(event),
       maxSteps: options.maxSteps
     })
 
@@ -494,6 +550,13 @@ export class MastraHost {
     if (this.currentRunId.length > 0) this.journal?.updateRun(this.currentRunId, status)
   }
 
+  /** 兜底：消费流的 Promise 链上任何异常都不能变成 unhandledRejection（会带走主进程） */
+  private failRun(error: unknown): void {
+    console.error('[agent] 运行异常结束', error)
+    this.reportFailure(error)
+    this.finish('failed')
+  }
+
   private registerRestored(approval: RestoredApproval, detail?: string): void {
     this.restored.set(approval.id, approval)
     this.journal?.recordApproval({
@@ -537,6 +600,7 @@ export class MastraHost {
       return
     }
 
+    this.resuming = true
     this.running = true
     this.stopReason = null
     this.abort = new AbortController()
@@ -575,6 +639,8 @@ export class MastraHost {
     } catch (error) {
       this.reportFailure(error)
       this.finish('failed')
+    } finally {
+      this.resuming = false
     }
   }
 
@@ -584,7 +650,7 @@ export class MastraHost {
     return {
       ...base,
       layout,
-      emit: (event) => this.deps.emit({ id: createId('evt'), at: nowIso(), ...event }),
+      emit: (event) => this.emit(event),
       requestApproval: async (request) => {
         const requestId = createId('appr')
         const decision = await this.waitForApproval(requestId, {
@@ -612,7 +678,7 @@ export class MastraHost {
           // 审批事件由 waitForApproval 统一发出（带 pending 标记），这里不再重复进时间线
           if (!isApproval) {
             const timelineEvent = chunkToTimelineEvent(chunk)
-            if (timelineEvent) this.deps.emit(timelineEvent)
+            if (timelineEvent) this.push(timelineEvent)
           }
           if (isApproval) {
             approval = {
@@ -663,7 +729,7 @@ export class MastraHost {
         let summary = ''
         for await (const chunk of current.fullStream) {
           const timelineEvent = chunkToTimelineEvent(chunk)
-          if (timelineEvent) this.deps.emit(timelineEvent)
+          if (timelineEvent) this.push(timelineEvent)
           const payload = (chunk as { payload?: Record<string, unknown> }).payload
           const suspendPayload = payload?.['suspendPayload'] as { summary?: string } | undefined
           if (typeof suspendPayload?.summary === 'string') summary = suspendPayload.summary

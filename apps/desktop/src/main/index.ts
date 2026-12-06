@@ -175,6 +175,15 @@ function registerWindowHandlers(): void {
   })
 }
 
+// 主进程兜底：未捕获异常 / Promise 拒绝默认会直接带走进程，
+// 这里记录到 stderr 并保持应用存活，避免「切个面板就整个应用消失」
+process.on('unhandledRejection', (reason) => {
+  console.error('[main] unhandledRejection', reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('[main] uncaughtException', error)
+})
+
 app.whenReady().then(() => {
   // 自绘菜单栏，不使用系统默认菜单
   Menu.setApplicationMenu(null)
@@ -190,4 +199,8 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('render-process-gone', (_event, contents, details) => {
+  console.error('[main] render-process-gone', contents.getURL(), JSON.stringify(details))
 })
