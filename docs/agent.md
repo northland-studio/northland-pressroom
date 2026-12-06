@@ -93,15 +93,38 @@
   - 工具内部 `ctx.requestApproval`：宿主生成 `appr_*` id、发出 `approval` 事件（`raw.id`）并挂起；
   - 工作流 `review` 步骤：`suspend` 等待人工审阅，`resume` 时带上 `{ approved, note }`。
 - 暂停 / 停止会中止流、取消 workflow run，并拒绝所有挂起的审批；等待期间被暂停的运行不会续跑。
+- 应用退出时只释放数据库句柄（`dispose()`），**不取消**挂起的运行——挂起状态留给下次启动恢复（见第十节）。
 - 所有 Agent 修改都进入 `history`，来源标记为 `agent` / `agent_batch`，可 Undo / Redo / 版本对比。
 
 ## 九、可观测性
 
 时间线事件 `AgentTimelineEvent`（`kind: step | tool | model | error | approval | state`）由 Mastra stream chunk 与工具适配层产生。
 Normal Mode 只显示进度；Debug Mode 额外显示 `raw`（工具入参、返回、模型与 token、错误、委派记录）。
-审批与挂起快照存在 Mastra storage；桌面端当前使用 `InMemoryStore`（不跨重启保留），LibSQL 文件存储待原生模块解包验证后再启用。
 
-## 十、模型
+## 十、本地状态库与重启恢复
+
+Agent 的执行状态、挂起快照与审批记录持久化在 **Electron userData 下的 `agent-state/`**，与出版物 `.xpress` 完全分离：
+
+| 文件                   | 内容                                                             |
+| ---------------------- | ---------------------------------------------------------------- |
+| `agent-state.db`       | Mastra LibSQL storage：workflow 快照、Agent 挂起运行、工具审批快照 |
+| `journal.json`         | 运行日志（模式 / 目标 / 状态）与审批记录，含 `version` 字段       |
+| `agent-state.current`  | 当前生效的库文件名（损坏重建后指向新库）                         |
+
+约束：
+
+- 只允许本地 `file:` 地址（`assertLocalStorageUrl`），**绝不连接远端库，也不会上传到 xuanjian.top**；
+- 库文件权限收紧到当前用户（`0o600`，Windows 由 userData 目录 ACL 兜底）；
+- 版本迁移：`journal.json` 带版本号，版本高于当前应用时拒绝覆盖并退回内存存储；
+- 异常退出恢复：数据库损坏时保留 `.corrupt-<时间戳>` 取证副本并换用新库；日志损坏时隔离后从空日志开始；
+- 重启恢复：`agent:restore`（Agent 面板挂载时调用）把仍挂起的运行与待审批项重新挂回时间线——
+  工作流审阅用 `createRun({ runId })` + `resumeStream` 续跑，工具审批用 `approveToolCall` / `declineToolCall`，
+  工具内部审批因原运行已随进程退出而无法续跑，批准后重新开始一轮并让 Agent 重读项目状态；
+  上次仍在 `running` 的运行标记为「中断」，不假装能续跑。
+- 打包：`@libsql/client` 及其依赖（含平台原生包）铺平到 `resources/runtime/node_modules`（不进 asar），
+  主进程用 `libsql-runtime.ts` 把模块 id 指到这份运行时，避开原生 `.node` 无法从 asar 加载的问题。
+
+## 十一、模型
 
 - Agent 运行时通过 `MastraModelConfig` 直连 OpenAI 兼容端点（DeepSeek）；工具侧的视觉检查仍走 `ModelProvider`（`DeepSeekProvider`，视觉默认 `deepseek-flash`）。
 - API Key 由用户在应用内配置，存 Electron 安全存储（系统凭据管理器）；不写 git、日志、项目文件，不上传任何服务器。

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Panel from '../components/Panel'
 import { useWorkbench } from '../store/workbench'
 
@@ -32,6 +32,14 @@ export default function AgentPanel(): JSX.Element {
   useEffect(() => {
     return window.pressroom.agent.onEvent(pushAgentEvent)
   }, [pushAgentEvent])
+
+  // 重启后把本地状态库里仍挂起的运行与待审批项挂回时间线（每次挂载只做一次）
+  const restoredRef = useRef(false)
+  useEffect(() => {
+    if (restoredRef.current || !project) return
+    restoredRef.current = true
+    void call(() => window.pressroom.agent.restore(project))
+  }, [project])
 
   const pending = useMemo<PendingApproval[]>(() => {
     const done = new Set(resolved)

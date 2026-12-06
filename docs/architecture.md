@@ -42,6 +42,7 @@
 │        ▼                                                             │
 │  Main Process (Node)                                                 │
 │   ├─ Agent Runtime（Mastra workflow + tools + HITL + 预算控制）       │
+│   ├─ Agent State Store（userData/agent-state：LibSQL + 运行日志）     │
 │   ├─ Project Store（.xpress 原子写入、版本、恢复）                    │
 │   ├─ Layout Engine（结构化版面操作与校验）                            │
 │   ├─ Render Engine（HTML/CSS/SVG → Playwright → PNG/PDF）            │
@@ -101,6 +102,8 @@ northland-pressroom/
 - 预算：`maxSteps / maxIterations / tokenBudget / visionBudget / retryLimit`，视觉自检最多 3~5 轮。
 - 权限边界：Read Submission / Read RAG / Read Asset / Modify Workspace / Render / Run Check / Request Publish；
   高风险操作（删除项目、删除资产、改锁定区域、发布、下架、改仓库）默认人工确认。
+- Agent 执行状态 / 挂起快照 / 审批记录持久化在 userData 下的本地 LibSQL（`agent-state/`），与 `.xpress` 分离，
+  只允许本地 `file:` 地址、绝不外传；重启后可恢复挂起的运行与待审批项。
 
 ## 八、模型系统
 

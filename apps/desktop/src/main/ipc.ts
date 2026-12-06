@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserWindow, dialog, ipcMain, nativeImage } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain, nativeImage } from 'electron'
+import { AGENT_STATE_DIR_NAME } from '@pressroom/agent-mastra'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderAllPagesPng, renderProject } from '@pressroom/render-engine'
@@ -302,6 +303,8 @@ export function registerIpcHandlers(): void {
   const agent = new AgentHost({
     site,
     outDir: agentOutDir,
+    // Agent 内部执行状态与出版物 .xpress 分离：固定放在 userData 下
+    stateDir: join(app.getPath('userData'), AGENT_STATE_DIR_NAME),
     getSettings,
     emit: (event) => emitToRenderer(IPC.agentEvent, event),
     emitProject: (project) => emitToRenderer(IPC.projectUpdated, project)
@@ -318,4 +321,12 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.agentApprove, async (_event, requestId: string, approved: boolean) =>
     agent.approve(requestId, approved)
   )
+  ipcMain.handle(IPC.agentRestore, async (_event, project?: PublicationProject) =>
+    agent.restore(project)
+  )
+
+  // 退出时只释放数据库句柄：挂起的运行与待审批项留给下次启动恢复
+  app.on('before-quit', () => {
+    void agent.dispose()
+  })
 }

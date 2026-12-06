@@ -2,15 +2,17 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, Menu, screen, shell } from 'electron'
+import { openAgentStorage } from '@pressroom/agent-mastra'
 import { setPlaywrightModulePath } from '@pressroom/render-engine'
 import { IPC } from '../shared/ipc'
 import { registerIpcHandlers } from './ipc'
+import { configureLibsqlRuntime } from './libsql-runtime'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 /**
- * 打包后 playwright 与 Chromium 随 extraResources 携带：
- * 必须在任何渲染发生前把运行时指向 resources/runtime。
+ * 打包后 playwright、Chromium 与 LibSQL 运行时随 extraResources 携带：
+ * 必须在任何渲染 / Agent 状态库访问之前把运行时指向 resources/runtime。
  */
 function configurePackagedRuntime(): void {
   if (!app.isPackaged) return
@@ -19,6 +21,7 @@ function configurePackagedRuntime(): void {
   const playwrightEntry = join(runtime, 'node_modules', 'playwright', 'index.js')
   if (existsSync(browsers)) process.env['PLAYWRIGHT_BROWSERS_PATH'] = browsers
   if (existsSync(playwrightEntry)) setPlaywrightModulePath(pathToFileURL(playwrightEntry).href)
+  configureLibsqlRuntime(process.resourcesPath)
 }
 
 function resolvePreload(): string {
@@ -87,6 +90,14 @@ function createWindow(): BrowserWindow {
   })
 
   if (process.env['PRESSROOM_SMOKE'] === '1') {
+    // 冒烟：真实打开本地 Agent 状态库，确认打包后 LibSQL 运行时可用
+    void openAgentStorage({ dir: join(app.getPath('userData'), 'agent-state') })
+      .then(async (handle) => {
+        console.warn('[smoke] agent-storage', JSON.stringify({ url: handle.url }))
+        await handle.close()
+      })
+      .catch((error: Error) => console.error('[smoke] agent-storage failed', error.message))
+
     window.webContents.on('did-finish-load', () => {
       void window.webContents
         .executeJavaScript(

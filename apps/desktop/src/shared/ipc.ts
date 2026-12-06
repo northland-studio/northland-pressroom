@@ -100,6 +100,10 @@ export interface PressroomApi {
     resume(project: PublicationProject): Promise<void>
     stop(): Promise<void>
     approve(requestId: string, approved: boolean): Promise<void>
+    /** 重启后恢复：把本地状态库里仍挂起的运行与待审批项挂回时间线 */
+    restore(
+      project?: PublicationProject
+    ): Promise<{ interrupted: number; approvals: number; persistent: boolean }>
     onEvent(listener: (event: AgentTimelineEvent) => void): () => void
   }
   checks: {
@@ -175,6 +179,7 @@ export const IPC = {
   agentResume: 'agent:resume',
   agentStop: 'agent:stop',
   agentApprove: 'agent:approve',
+  agentRestore: 'agent:restore',
   agentEvent: 'agent:event',
   checksRunProgrammatic: 'checks:run-programmatic',
   publishIssue: 'publish:issue',

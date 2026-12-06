@@ -38,6 +38,7 @@ const api: PressroomApi = {
     resume: (project) => ipcRenderer.invoke(IPC.agentResume, project),
     stop: () => ipcRenderer.invoke(IPC.agentStop),
     approve: (requestId, approved) => ipcRenderer.invoke(IPC.agentApprove, requestId, approved),
+    restore: (project) => ipcRenderer.invoke(IPC.agentRestore, project),
     onEvent: (listener: (event: AgentTimelineEvent) => void) => {
       const handler = (_event: unknown, payload: AgentTimelineEvent): void => listener(payload)
       ipcRenderer.on(IPC.agentEvent, handler)

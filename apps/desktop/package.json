@@ -8,10 +8,11 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "package": "electron-vite build && electron-builder --dir",
-    "package:installer": "electron-vite build && node scripts/prepare-runtime.mjs && electron-builder --win nsis"
+    "package": "electron-vite build && node scripts/prepare-libsql-runtime.mjs && electron-builder --dir",
+    "package:installer": "electron-vite build && node scripts/prepare-runtime.mjs && node scripts/prepare-libsql-runtime.mjs && electron-builder --win nsis"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "@pressroom/agent-core": "workspace:*",
     "@pressroom/agent-mastra": "workspace:*",
     "@pressroom/agent-tools": "workspace:*",

@@ -38,6 +38,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@libsql/client':
+        specifier: ^0.18.0
+        version: 0.18.0
       '@pressroom/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core

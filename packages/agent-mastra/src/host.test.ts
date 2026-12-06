@@ -1,5 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { mkdtempSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { AgentTimelineEvent } from '@pressroom/agent-core'
@@ -202,9 +205,10 @@ describe('MastraHost', () => {
     expect(events.some((event) => event.title === '版面规划与排版执行')).toBe(true)
     // 渲染层靠 approval 事件给出「允许 / 拒绝」按钮
     const review = events.find((event) => event.kind === 'approval')
-    expect((review?.raw as { id?: string } | undefined)?.id).toBe('review')
+    const reviewId = String((review?.raw as { id?: string } | undefined)?.id ?? '')
+    expect(reviewId.startsWith('review:')).toBe(true)
 
-    host.approve('review', true)
+    host.approve(reviewId, true)
     await waitFor(() => events.some((event) => event.title === 'Agent 状态：completed'))
     expect(events.some((event) => event.title === '人工审阅通过')).toBe(true)
   })
@@ -236,5 +240,117 @@ describe('MastraHost', () => {
     host.approve(toolCallId, true)
     await waitFor(() => events.some((event) => event.title === 'Agent 状态：completed'))
     expect(executions).toEqual(['删除'])
+  })
+})
+
+describe('MastraHost 本地持久化与重启恢复', () => {
+  it('工作流挂起在人工审阅时退出，重启后能恢复并继续', async () => {
+    requests.length = 0
+    script = [
+      { kind: 'text', text: '{"needsResearch": false, "summary": "直接排版"}' },
+      { kind: 'text', text: '排版完成' }
+    ]
+    const dir = mkdtempSync(join(tmpdir(), 'pressroom-state-'))
+    const firstEvents: AgentTimelineEvent[] = []
+    const first = new MastraHost({
+      getContext: context,
+      emit: (event) => firstEvents.push(event),
+      tools: [toolNamed('get_project', [])],
+      stateDir: dir
+    })
+
+    await first.start('制作今天的日报', { ...runOptions(), mode: 'workflow' })
+    await waitFor(() => firstEvents.some((event) => event.title.includes('waiting_human')))
+    expect(first.isPersistent).toBe(true)
+    // 模拟应用退出：不做任何审批，直接释放数据库句柄
+    await first.dispose()
+
+    const secondEvents: AgentTimelineEvent[] = []
+    const second = new MastraHost({
+      getContext: context,
+      emit: (event) => secondEvents.push(event),
+      tools: [toolNamed('get_project', [])],
+      stateDir: dir
+    })
+    const summary = await second.restore({ ...runOptions(), mode: 'workflow' })
+    expect(summary.persistent).toBe(true)
+    expect(summary.approvals).toBe(1)
+
+    const review = secondEvents.find((event) => event.kind === 'approval')
+    const reviewId = String((review?.raw as { id?: string } | undefined)?.id ?? '')
+    expect(reviewId.startsWith('review:')).toBe(true)
+
+    second.approve(reviewId, true)
+    await waitFor(() => secondEvents.some((event) => event.title === 'Agent 状态：completed'))
+    expect(secondEvents.some((event) => event.title === '人工审阅通过')).toBe(true)
+    await second.dispose()
+  })
+
+  it('工具审批挂起时退出，重启后批准能让工具真正执行', async () => {
+    requests.length = 0
+    script = [
+      { kind: 'tool', name: 'request_human_approval', args: { text: '删除' } },
+      { kind: 'text', text: '完成' }
+    ]
+    const dir = mkdtempSync(join(tmpdir(), 'pressroom-state-'))
+    const firstEvents: AgentTimelineEvent[] = []
+    const first = new MastraHost({
+      getContext: context,
+      emit: (event) => firstEvents.push(event),
+      tools: [toolNamed('request_human_approval', [], { requiresApproval: true })],
+      stateDir: dir
+    })
+
+    await first.start('测试审批恢复', runOptions())
+    await waitFor(() => firstEvents.some((event) => event.kind === 'approval'))
+    await first.dispose()
+
+    const executions: string[] = []
+    const secondEvents: AgentTimelineEvent[] = []
+    const second = new MastraHost({
+      getContext: context,
+      emit: (event) => secondEvents.push(event),
+      tools: [toolNamed('request_human_approval', executions, { requiresApproval: true })],
+      stateDir: dir
+    })
+    const summary = await second.restore(runOptions())
+    expect(summary.approvals).toBe(1)
+
+    const approval = secondEvents.find((event) => event.kind === 'approval')
+    const approvalId = String((approval?.raw as { id?: string } | undefined)?.id ?? '')
+    expect(approvalId.startsWith('tool:')).toBe(true)
+    expect(executions).toEqual([])
+
+    second.approve(approvalId, true)
+    await waitFor(() => secondEvents.some((event) => event.title === 'Agent 状态：completed'))
+    expect(executions).toEqual(['删除'])
+    await second.dispose()
+  })
+
+  it('上次运行仍在执行时退出，重启后标记为中断而不是假装能续跑', async () => {
+    requests.length = 0
+    script = [{ kind: 'text', text: '完成' }]
+    const dir = mkdtempSync(join(tmpdir(), 'pressroom-state-'))
+    const first = new MastraHost({
+      getContext: context,
+      emit: () => undefined,
+      tools: [toolNamed('get_project', [])],
+      stateDir: dir
+    })
+    await first.start('会被中断的运行', runOptions())
+    // 运行中直接退出：日志里留下 running 状态
+    await first.dispose()
+
+    const events: AgentTimelineEvent[] = []
+    const second = new MastraHost({
+      getContext: context,
+      emit: (event) => events.push(event),
+      tools: [toolNamed('get_project', [])],
+      stateDir: dir
+    })
+    const summary = await second.restore(runOptions())
+    expect(summary.interrupted).toBeGreaterThanOrEqual(1)
+    expect(events.some((event) => event.title.includes('上次运行被中断'))).toBe(true)
+    await second.dispose()
   })
 })

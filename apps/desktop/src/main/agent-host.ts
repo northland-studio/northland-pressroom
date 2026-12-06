@@ -4,16 +4,19 @@
  * - 权威项目状态由主进程持有，Agent 的每次 commit 都推送给 Renderer；
  * - 暂停 / 人工接管期间 Renderer 的编辑通过 resume(project) 回灌，Agent 恢复时重新读取；
  * - 模型 API Key 只从系统凭据管理器读取，Renderer 永远拿不到；
- * - Mastra 的 memory / 审批快照存 userData 下的 LibSQL 文件。
+ * - Agent 执行状态 / 挂起快照 / 审批记录存 userData/agent-state 下的本地 LibSQL，
+ *   与出版物 `.xpress` 完全分离，也不会上传到任何站点。
  */
 import { selectSkills, type AgentTimelineEvent } from '@pressroom/agent-core'
 import { MastraHost } from '@pressroom/agent-mastra'
+import type { RestoreSummary } from '@pressroom/agent-mastra'
 import type { SiteBridge, ToolContext } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { DeepSeekProvider } from '@pressroom/model-provider'
 import type { ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
+import { createId, nowIso } from '@pressroom/shared'
 import type { AppSettings } from '../shared/settings'
 import { inlineLocalImages } from './asset-inline'
 import { getModelApiKey } from './secure-store'
@@ -23,6 +26,8 @@ import type { SiteSession } from './site-session'
 export interface AgentHostDeps {
   site: SiteSession
   outDir: string
+  /** Agent 本地状态目录（Electron userData 下的 agent-state），不与项目文件混放 */
+  stateDir: string
   /** 每次启动都重新读取设置：模型、预算与 skill 以设置页为准 */
   getSettings: () => Promise<AppSettings>
   emit: (event: AgentTimelineEvent) => void
@@ -51,9 +56,8 @@ export class AgentHost {
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new MastraHost({
       getContext: () => this.buildContext(),
-      emit: deps.emit
-      // 暂不启用 LibSQL 文件存储：@libsql 原生模块在 asar 里需要额外解包配置，
-      // 验证通过后改为 storageUrl: join(app.getPath('userData'), 'mastra.db')
+      emit: deps.emit,
+      stateDir: deps.stateDir
     })
   }
 
@@ -63,6 +67,43 @@ export class AgentHost {
 
   async start(project: PublicationProject, goal: string): Promise<{ runId: string }> {
     return this.launch(project, goal)
+  }
+
+  /**
+   * 重启后恢复：把本地状态库里仍挂起的运行与待审批项挂回时间线。
+   * 没有配置 API Key 时不恢复——续跑需要模型，交给用户在设置里配置后重试。
+   */
+  async restore(project?: PublicationProject): Promise<RestoreSummary> {
+    const apiKey = await getModelApiKey()
+    if (!apiKey) {
+      this.deps.emit({
+        id: createId('evt'),
+        at: nowIso(),
+        kind: 'state',
+        title: '未恢复上次的 Agent 状态',
+        detail: '请先配置 DeepSeek API Key，再重新打开本面板恢复挂起的运行。',
+        status: 'skipped'
+      })
+      return { interrupted: 0, approvals: 0, persistent: false }
+    }
+    const settings = await this.deps.getSettings()
+    if (project) this.project = project
+    this.budget = { ...settings.agent }
+    this.provider = this.createProvider(apiKey, settings)
+    return this.host.restore({
+      apiKey,
+      model: settings.model.textModel,
+      thinking: settings.model.thinking,
+      reasoningEffort: settings.model.reasoningEffort,
+      maxSteps: settings.agent.maxSteps,
+      skills: selectSkills(await listSkills(), settings.agent.skillIds),
+      mode: settings.agent.mode
+    })
+  }
+
+  /** 退出前释放本地状态库句柄（不取消挂起的运行，留给下次启动恢复） */
+  async dispose(): Promise<void> {
+    await this.host.dispose()
   }
 
   /** 人工接管后恢复：先把 Renderer 的最新项目状态回灌，再让 Agent 重新读取 */
@@ -97,14 +138,7 @@ export class AgentHost {
     const settings = await this.deps.getSettings()
     this.project = project
     this.budget = { ...settings.agent }
-    this.provider = new DeepSeekProvider({
-      apiKey,
-      textModel: settings.model.textModel,
-      visionModel: settings.model.visionModel,
-      thinking: settings.model.thinking,
-      reasoningEffort: settings.model.reasoningEffort,
-      structuredRepairAttempts: settings.model.structuredRepairAttempts
-    })
+    this.provider = this.createProvider(apiKey, settings)
 
     return this.host.start(goal, {
       apiKey,
@@ -114,6 +148,18 @@ export class AgentHost {
       maxSteps: settings.agent.maxSteps,
       skills: selectSkills(await listSkills(), settings.agent.skillIds),
       mode: settings.agent.mode
+    })
+  }
+
+  /** 工具侧视觉检查用的模型提供方 */
+  private createProvider(apiKey: string, settings: AppSettings): ModelProvider {
+    return new DeepSeekProvider({
+      apiKey,
+      textModel: settings.model.textModel,
+      visionModel: settings.model.visionModel,
+      thinking: settings.model.thinking,
+      reasoningEffort: settings.model.reasoningEffort,
+      structuredRepairAttempts: settings.model.structuredRepairAttempts
     })
   }
 
