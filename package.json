@@ -1,6 +1,6 @@
 {
   "name": "northland-pressroom",
-  "version": "0.1.3",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Northland Pressroom（北域出版工坊）· 人机协同 AI 智能出版工作台",
