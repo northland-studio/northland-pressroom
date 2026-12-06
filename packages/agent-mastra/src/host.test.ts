@@ -98,15 +98,20 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()))
 })
 
-function echoTool(executions: string[]): AgentToolDefinition {
+function toolNamed(
+  name: string,
+  executions: string[],
+  options: { requiresApproval?: boolean } = {}
+): AgentToolDefinition {
   return {
-    name: 'echo',
-    description: '回显文本',
-    input: z.object({ text: z.string() }),
+    name,
+    description: `${name} 测试工具`,
+    input: z.object({ text: z.string().optional() }),
     permission: 'modify_workspace',
-    execute: async (input: { text: string }) => {
-      executions.push(input.text)
-      return { ok: true, echoed: input.text }
+    requiresApproval: options.requiresApproval,
+    execute: async (input: { text?: string }) => {
+      executions.push(input.text ?? name)
+      return { ok: true, tool: name }
     }
   } as unknown as AgentToolDefinition
 }
@@ -122,8 +127,7 @@ function runOptions(): Parameters<MastraHost['start']>[1] {
     baseUrl,
     thinking: true,
     reasoningEffort: 'low',
-    maxSteps: 4,
-    instructions: '你是测试 Agent'
+    maxSteps: 4
   }
 }
 
@@ -140,7 +144,7 @@ describe('MastraHost', () => {
   it('走自定义 OpenAI 兼容端点，透传 apiKey 与思考参数，并执行工具', async () => {
     requests.length = 0
     script = [
-      { kind: 'tool', name: 'echo', args: { text: '你好' } },
+      { kind: 'tool', name: 'get_project', args: { text: '你好' } },
       { kind: 'text', text: '完成' }
     ]
     const executions: string[] = []
@@ -148,7 +152,7 @@ describe('MastraHost', () => {
     const host = new MastraHost({
       getContext: context,
       emit: (event) => events.push(event),
-      tools: [echoTool(executions)]
+      tools: [toolNamed('get_project', executions)]
     })
 
     await host.start('测试工具调用', runOptions())
@@ -159,33 +163,24 @@ describe('MastraHost', () => {
     expect(requests[0]?.body['model']).toBe('deepseek-flash')
     expect(requests[0]?.body['thinking']).toEqual({ type: 'enabled' })
     expect(requests[0]?.body['reasoning_effort']).toBe('low')
-    expect(events.some((event) => event.kind === 'tool')).toBe(true)
+    // 工具适配层自己发时间线事件，子 Agent 的调用也能被看到
+    expect(
+      events.some((event) => event.kind === 'tool' && event.title === '调用 get_project')
+    ).toBe(true)
   })
 
   it('高风险工具挂起等待人工批准，批准后继续执行', async () => {
     requests.length = 0
     script = [
-      { kind: 'tool', name: 'danger', args: { text: '删除' } },
+      { kind: 'tool', name: 'request_human_approval', args: { text: '删除' } },
       { kind: 'text', text: '完成' }
     ]
     const executions: string[] = []
     const events: AgentTimelineEvent[] = []
-    const danger: AgentToolDefinition = {
-      name: 'danger',
-      description: '危险操作',
-      input: z.object({ text: z.string() }),
-      permission: 'modify_workspace',
-      requiresApproval: true,
-      execute: async (input: { text: string }) => {
-        executions.push(input.text)
-        return { ok: true }
-      }
-    } as unknown as AgentToolDefinition
-
     const host = new MastraHost({
       getContext: context,
       emit: (event) => events.push(event),
-      tools: [danger]
+      tools: [toolNamed('request_human_approval', executions, { requiresApproval: true })]
     })
 
     await host.start('测试审批', runOptions())

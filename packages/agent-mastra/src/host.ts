@@ -2,16 +2,19 @@
  * MastraHost：Northland Pressroom 的 Agent Runtime（基于 Mastra）。
  *
  * - Agent / Tools / 审批快照都由 Mastra 管理，本类只负责与桌面端桥接；
+ * - 总编辑（editor）作为 supervisor 运行，按需把任务委派给采编与美术排版；
  * - 项目状态始终由调用方持有（getContext 每次重新读取），暂停 / 人工接管期间的编辑不会被覆盖；
  * - 高风险工具走 Mastra 原生 tool approval：流里出现 tool-call-approval 时挂起，等待人工决定。
  */
 import { Mastra } from '@mastra/core'
-import { Agent } from '@mastra/core/agent'
+import type { Agent } from '@mastra/core/agent'
 import { LibSQLStore } from '@mastra/libsql'
-import type { AgentTimelineEvent } from '@pressroom/agent-core'
+import type { AgentSkill, AgentTimelineEvent } from '@pressroom/agent-core'
+import { resolveLayoutHint } from '@pressroom/agent-core'
 import { AGENT_TOOLS } from '@pressroom/agent-tools'
 import type { AgentToolDefinition, ToolContext } from '@pressroom/agent-tools'
 import { createId, nowIso } from '@pressroom/shared'
+import { createRoleAgents } from './agents'
 import { chunkToTimelineEvent } from './events'
 import { createDeepSeekModel, deepSeekProviderOptions } from './model'
 import { createMastraTools } from './tools'
@@ -33,13 +36,25 @@ export interface MastraRunOptions {
   thinking: boolean
   reasoningEffort: 'low' | 'high' | 'max'
   maxSteps: number
-  /** 系统提示：角色职责 + 排版 skill 规范 */
-  instructions: string
+  /** 追加的排版 skill */
+  skills?: readonly AgentSkill[]
 }
 
 interface PendingApproval {
   toolName: string
   resolve: (decision: { approved: boolean; reason?: string }) => void
+}
+
+const MAX_DETAIL = 400
+
+function compact(value: unknown, max = MAX_DETAIL): string {
+  let text: string
+  try {
+    text = JSON.stringify(value) ?? String(value)
+  } catch {
+    text = String(value)
+  }
+  return text.length <= max ? text : `${text.slice(0, max)}…（已截断）`
 }
 
 export class MastraHost {
@@ -58,39 +73,68 @@ export class MastraHost {
   async start(goal: string, options: MastraRunOptions): Promise<{ runId: string }> {
     if (this.running) throw new Error('Agent 已在运行')
 
-    const agent = new Agent({
-      id: 'pressroom-agent',
-      name: 'Northland Pressroom Agent',
-      instructions: options.instructions,
-      model: createDeepSeekModel({
-        apiKey: options.apiKey,
-        model: options.model,
-        baseUrl: options.baseUrl
-      }) as never,
-      tools: createMastraTools(this.deps.tools ?? AGENT_TOOLS, {
-        getContext: this.deps.getContext
-      }) as never
+    const skills = options.skills ?? []
+    const layout = resolveLayoutHint(skills)
+    const tools = createMastraTools(this.deps.tools ?? AGENT_TOOLS, {
+      getContext: () => ({ ...this.deps.getContext(), layout }),
+      emit: this.deps.emit
     })
+    const model = createDeepSeekModel({
+      apiKey: options.apiKey,
+      model: options.model,
+      baseUrl: options.baseUrl
+    })
+    const roles = createRoleAgents({ model, tools, skills })
 
     // 审批与挂起依赖快照，必须配置 storage
     const mastra = new Mastra({
-      agents: { 'pressroom-agent': agent },
+      agents: {
+        'editor-agent': roles.editor,
+        'editorial-agent': roles.editorial,
+        'design-agent': roles.design
+      },
       storage: new LibSQLStore({
         id: 'pressroom-mastra',
         url: this.deps.storageUrl ?? ':memory:'
       })
     })
-    this.agent = mastra.getAgentById('pressroom-agent') as Agent
+    this.agent = mastra.getAgentById('editor-agent') as Agent
     this.running = true
     this.abort = new AbortController()
 
+    this.emit({ kind: 'state', title: 'Agent 状态：planning' })
     const stream = await this.agent.stream(goal, {
       maxSteps: options.maxSteps,
       providerOptions: deepSeekProviderOptions({
         thinking: options.thinking,
         reasoningEffort: options.reasoningEffort
       }),
-      abortSignal: this.abort.signal
+      abortSignal: this.abort.signal,
+      delegation: {
+        onDelegationStart: (context: { primitiveId?: string; prompt?: string }) => {
+          this.emit({
+            kind: 'step',
+            title: `委派 ${String(context.primitiveId ?? '子 Agent')}`,
+            detail: compact(context.prompt, 300),
+            status: 'running',
+            raw: context
+          })
+        },
+        onDelegationComplete: (context: {
+          primitiveId?: string
+          result?: { text?: string }
+          success?: boolean
+        }) => {
+          const ok = context.success !== false
+          this.emit({
+            kind: 'step',
+            title: `${String(context.primitiveId ?? '子 Agent')} ${ok ? '完成' : '失败'}`,
+            detail: compact(context.result?.text, 300),
+            status: ok ? 'done' : 'failed',
+            raw: context
+          })
+        }
+      }
     } as never)
     const runId = stream.runId
 
@@ -120,16 +164,13 @@ export class MastraHost {
 
   // ------------------------------------------------------------------ 内部
 
-  private state(title: string, status: AgentTimelineEvent['status'] = 'done'): void {
-    this.deps.emit({ id: createId('evt'), at: nowIso(), kind: 'state', title, status })
+  private emit(event: Omit<AgentTimelineEvent, 'id' | 'at'>): void {
+    this.deps.emit({ id: createId('evt'), at: nowIso(), ...event })
   }
 
   private async consume(stream: unknown, runId: string): Promise<void> {
-    this.state('Agent 状态：running')
-    let current = stream as {
-      fullStream: AsyncIterable<unknown>
-      runId: string
-    }
+    this.emit({ kind: 'state', title: 'Agent 状态：running' })
+    let current = stream as { fullStream: AsyncIterable<unknown>; runId: string }
 
     try {
       while (true) {
@@ -149,14 +190,11 @@ export class MastraHost {
         }
         if (!approval || !this.agent) break
 
-        this.state(`Agent 状态：waiting_human（${approval.toolName}）`)
+        this.emit({ kind: 'state', title: `Agent 状态：waiting_human（${approval.toolName}）` })
         const decision = await this.waitForApproval(approval.toolCallId, approval.toolName)
-        this.state('Agent 状态：running')
+        this.emit({ kind: 'state', title: 'Agent 状态：running' })
         const next = decision.approved
-          ? await this.agent.approveToolCall({
-              runId,
-              toolCallId: approval.toolCallId
-            })
+          ? await this.agent.approveToolCall({ runId, toolCallId: approval.toolCallId })
           : await this.agent.declineToolCall({
               runId,
               toolCallId: approval.toolCallId,
@@ -164,13 +202,11 @@ export class MastraHost {
             })
         current = next as typeof current
       }
-      this.state('Agent 状态：completed')
+      this.emit({ kind: 'state', title: 'Agent 状态：completed' })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const aborted = message === 'paused' || message === 'cancelled'
-      this.deps.emit({
-        id: createId('evt'),
-        at: nowIso(),
+      this.emit({
         kind: aborted ? 'state' : 'error',
         title: aborted ? `Agent 状态：${message}` : 'Agent 运行失败',
         detail: aborted ? undefined : message,
