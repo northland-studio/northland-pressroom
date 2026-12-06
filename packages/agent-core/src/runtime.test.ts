@@ -327,11 +327,17 @@ describe('AgentRuntime', () => {
       textModel: 'flaky-text',
       visionModel: 'flaky-vision',
       generateText: async () => ({ value: '', usage: { durationMs: 0, model: 'flaky-text' } }),
-      generateStructured: async () => {
+      generateStructured: async <T>() => {
         calls += 1
         if (calls === 1) throw new Error('DeepSeek 结构化输出校验失败：done: Required')
         return {
-          value: { thought: '完成', step: '终审', tool: 'finish', input: {}, done: true },
+          value: {
+            thought: '完成',
+            step: '终审',
+            tool: 'finish',
+            input: {},
+            done: true
+          } as unknown as T,
           usage: { durationMs: 1, model: 'flaky-text' }
         }
       },
