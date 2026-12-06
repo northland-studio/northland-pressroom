@@ -61,7 +61,8 @@ northland-pressroom/
 ├── packages/
 │   ├── publication-schema/      PublicationProject 模型、zod 校验、.xpress 序列化
 │   ├── layout-engine/           几何、区域约束、布局计划、程序化检查
-│   ├── agent-core/              状态机、Run 记录、预算、HITL 协议
+│   ├── agent-core/              排版 skill、工具预算、时间线事件类型
+│   ├── agent-mastra/            基于 Mastra 的多 Agent 运行时（角色 Agent / 工具适配 / 审批 / 工作流）
 │   ├── agent-tools/             结构化工具定义与实现（create_text / apply_layout_plan / …）
 │   ├── model-provider/          ModelProvider 抽象 + DeepSeekProvider
 │   ├── render-engine/           页面 HTML 生成 + Playwright 渲染 PNG/PDF
@@ -93,11 +94,10 @@ northland-pressroom/
 
 ## 七、Agent Runtime
 
-- 状态机：`idle / planning / running / waiting_human / paused / resuming / completed / failed / cancelled`。
-- Pause 后不再发起新的 Tool Call；不可安全中断的工具等待当前原子操作完成后进入 `paused`。
-- Resume 必须重新读取当前 project state（人工修改是合法状态变化）。
-- Agent 自行规划 SOP，可跳过/新增/重试/回退，但必须记录 Workflow。
-- 工具失败链路：Tool Error → Retry → Alternative Tool → Human Intervention，禁止静默吞错。
+- 运行时基于 Mastra（`@mastra/core`）：角色 Agent（总编辑 / 采编 / 美术排版）+ 工具适配 + 原生审批 + 出版工作流。
+- 两种运行模式：总编辑自由编排（supervisor 委派，可跳过 / 回退）与标准出版流程（`plan → research → layout → review`，审阅用 `suspend` / `resume`）。
+- Pause / Stop 中止当前流并取消 workflow run，挂起的审批一并拒绝；Resume 必须重新读取当前 project state（人工修改是合法状态变化）。
+- 工具失败链路：Tool Error → 交回模型（重试 / 换工具）→ Human Intervention，禁止静默吞错。
 - 预算：`maxSteps / maxIterations / tokenBudget / visionBudget / retryLimit`，视觉自检最多 3~5 轮。
 - 权限边界：Read Submission / Read RAG / Read Asset / Modify Workspace / Render / Run Check / Request Publish；
   高风险操作（删除项目、删除资产、改锁定区域、发布、下架、改仓库）默认人工确认。

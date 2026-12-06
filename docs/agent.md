@@ -5,54 +5,44 @@
 
 ## 一、组成
 
-| 包                                    | 职责                                                              |
-| ------------------------------------- | ----------------------------------------------------------------- |
-| `@pressroom/agent-core`               | 状态机、Run 记录、预算、`AgentRuntime` 主循环                     |
-| `@pressroom/agent-tools`              | 25 个结构化工具 + `ToolContext` 契约                              |
-| `@pressroom/model-provider`           | `ModelProvider` 抽象 + `DeepSeekProvider`（文本 / 结构化 / 视觉） |
-| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与站点/渲染/检查的桥接        |
+| 包                                    | 职责                                                                       |
+| ------------------------------------- | -------------------------------------------------------------------------- |
+| `@pressroom/agent-mastra`             | 基于 Mastra 的运行时：角色 Agent、工具适配、审批桥接、出版工作流           |
+| `@pressroom/agent-core`               | 排版 skill、工具预算 `AgentBudget`、时间线事件类型 `AgentTimelineEvent`    |
+| `@pressroom/agent-tools`              | 25 个结构化工具 + `ToolContext` 契约                                       |
+| `@pressroom/model-provider`           | `ModelProvider` 抽象 + `DeepSeekProvider`（文本 / 结构化 / 视觉）          |
+| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与站点/渲染/检查的桥接                 |
 
-## 二、状态机
+## 二、运行模式
 
-```text
-idle → planning → running ⇄ waiting_human
-                      ↓  ↑
-                    paused → resuming → running
-running → completed | failed | cancelled
-```
+设置页「运行模式」二选一（`settings.agent.mode`）：
 
-- 迁移必须经过 `assertTransition`，非法迁移直接抛错。
-- `Pause` 置位后，Agent 在下一个迭代边界停止发起新的 Tool Call；不可安全中断的工具等当前原子操作完成。
-- `waiting_human` 用于审批等待；审批返回后仅在状态仍合法时回到 `running`。
-- `paused` 视为人工接管（`isHumanControlled`），Agent 不得修改画布。
+- **总编辑自由编排（`agent`）**：总编辑 Agent 作为 supervisor，可把任务委派给采编 Agent（素材与写作）与美术排版 Agent（版面），可跳过 / 回退任意环节。
+- **标准出版流程（`workflow`）**：Mastra workflow 固定四步——`plan`（总编辑判定是否需要素材）→ `research`（可按计划跳过）→ `layout`（美术排版）→ `review`（`suspend` 等待人工审阅，`resume` 后收尾）。
 
-## 三、主循环
+两种模式共用同一套工具、同一套 skill 与同一条时间线。
 
-每一轮：
+## 三、运行时与工具
 
-1. `ctx.getProject()` **重新读取**权威项目状态（人工修改是合法状态变化）。
-2. `provider.generateStructured()` 取得下一个动作：`{ thought, step, tool, input, done }`。
-3. 校验工具存在、用工具自身的 zod schema 校验 `input`。
-4. 执行工具，记录 `ToolCallRecord`（tool / input / result 或 error / startedAt / durationMs / retryCount / resolution）。
-5. 写入 Timeline 事件（`step` / `tool` / `model` / `error` / `approval` / `state`）。
-
-系统提示词写明 15 步 SOP（任务分析 → 信息收集 → 投稿检索 → 知识检索 → 事实核查 → 新闻筛选 → 内容结构化 → 视觉素材分析 → 版面规划 → 版面执行 → 程序化校验 → 渲染 → 视觉检查 → 修订 → 终审），Agent 可以跳过、新增、重试，但每一步都必须写进 `step` 字段。
-
-工具失败处理链路固定为：**Tool Error → Retry（`budget.retryLimit`）→ 交回模型换工具 → Human Intervention**。禁止静默吞错，失败一定产生 `error` 事件。
+- 工具由 `createMastraTools()` 把 `AgentToolDefinition` 适配成 Mastra `createTool`：入参 schema 原样复用，工具执行前后发 `tool` 时间线事件，异常原样抛出交给 Mastra 处理。
+- 项目状态由宿主持有，`getContext()` 每次工具执行都重新读取；暂停 / 人工接管期间的编辑不会被快照覆盖。
+- 模型通过 `MastraModelConfig` 直连 OpenAI 兼容端点（DeepSeek）；思考模式与推理强度走 `providerOptions.deepseek`（`thinking` + 驼峰 `reasoningEffort`）。
+- 时间线事件由 Mastra stream chunk 映射而来（`chunkToTimelineEvent`）：`tool-call` / `tool-result` / `tool-call-approval` / `tool-call-suspended` / `step-start` / `step-finish` / `error`。
+- 工具失败不静默吞错：一定产生 `error` 事件并交回模型，由模型决定重试、换工具或请求人工处理。
 
 ## 四、预算
 
-`AgentBudget`（`DEFAULT_BUDGET`）：
+`AgentBudget`（`DEFAULT_BUDGET`）是 `ToolContext` 的契约字段；`maxSteps` 同时作为 Mastra 的 `maxSteps` 上限：
 
 | 项              | 默认   | 说明                    |
 | --------------- | ------ | ----------------------- |
-| `maxSteps`      | 40     | 单次 Run 的最大工具步数 |
+| `maxSteps`      | 40     | 单次 Run 的最大工具步数（设置页默认 80） |
 | `maxIterations` | 5      | 视觉自检 / 修订最大轮次 |
 | `tokenBudget`   | 400000 | 累计 token 上限         |
 | `visionBudget`  | 5      | 视觉模型调用上限        |
 | `retryLimit`    | 2      | 单个工具的最大重试次数  |
 
-预算耗尽时 Agent 进入 `completed` 并在 Timeline 里写明原因，不会无限循环。
+步数耗尽时 Mastra 结束本次运行，Timeline 里写明原因，不会无限循环。
 
 ## 五、工具（`AGENT_TOOLS`）
 
@@ -98,16 +88,21 @@ running → completed | failed | cancelled
 
 - 控制栏：`Run` / `Pause` / `Resume` / `Stop` / `Take Over` / `Undo Agent Changes`。
 - `Take Over` 会先 `pause()` 并在界面上显示 `HUMAN CONTROL`；`Resume` 时主进程先接收 Renderer 的最新项目状态，再让 Agent 重新读取。
-- 审批：Runtime 生成 `appr_*` id、进入 `waiting_human`、发出 `approval` 事件（`raw.id`）；Renderer 展示「允许 / 拒绝」，通过 `agent:approve` 回传。
+- 人工确认有三条真实通路，统一走 `agent:approve`：
+  - Mastra 原生工具审批（`requireApproval`）：流里出现 `tool-call-approval`，宿主挂起等待决定，再 `approveToolCall` / `declineToolCall` 续跑；
+  - 工具内部 `ctx.requestApproval`：宿主生成 `appr_*` id、发出 `approval` 事件（`raw.id`）并挂起；
+  - 工作流 `review` 步骤：`suspend` 等待人工审阅，`resume` 时带上 `{ approved, note }`。
+- 暂停 / 停止会中止流、取消 workflow run，并拒绝所有挂起的审批；等待期间被暂停的运行不会续跑。
 - 所有 Agent 修改都进入 `history`，来源标记为 `agent` / `agent_batch`，可 Undo / Redo / 版本对比。
 
 ## 九、可观测性
 
-每次 Run 保存 `AgentRun`：`runId`、`projectId`、`startedAt` / `completedAt`、`status`、`steps`、`toolCalls`、`modelCalls`、`humanInterventions`、`errors`、`finalChanges`。
-Normal Mode 只显示进度；Debug Mode 额外显示工具入参、返回、耗时、模型与 token、错误与重试、状态迁移。
+时间线事件 `AgentTimelineEvent`（`kind: step | tool | model | error | approval | state`）由 Mastra stream chunk 与工具适配层产生。
+Normal Mode 只显示进度；Debug Mode 额外显示 `raw`（工具入参、返回、模型与 token、错误、委派记录）。
+审批与挂起快照存在 Mastra storage；桌面端当前使用 `InMemoryStore`（不跨重启保留），LibSQL 文件存储待原生模块解包验证后再启用。
 
 ## 十、模型
 
-- 第一版 `DeepSeekProvider`：文本/结构化默认 `deepseek-chat`，视觉默认 `deepseek-flash`。
+- Agent 运行时通过 `MastraModelConfig` 直连 OpenAI 兼容端点（DeepSeek）；工具侧的视觉检查仍走 `ModelProvider`（`DeepSeekProvider`，视觉默认 `deepseek-flash`）。
 - API Key 由用户在应用内配置，存 Electron 安全存储（系统凭据管理器）；不写 git、日志、项目文件，不上传任何服务器。
-- 业务代码只依赖 `ModelProvider`；新增厂商时实现该接口即可，不改 Agent 与工具。
+- 新增厂商只需换 `MastraModelConfig`（`id` / `url` / `apiKey`），不改 Agent 与工具。

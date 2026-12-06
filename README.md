@@ -49,7 +49,8 @@ pnpm build        # 各包构建
 
 ## Agent 配置
 
-- 模型通过 `ModelProvider` 抽象接入，第一版为 `DeepSeekProvider`（文本/结构化 + `deepseek-flash` 视觉）。
+- Agent 运行时基于 Mastra（`@pressroom/agent-mastra`）：总编辑 / 采编 / 美术排版三个角色 Agent，可自由编排或走标准出版工作流。
+- 模型通过 `MastraModelConfig` 直连 OpenAI 兼容端点（DeepSeek）；工具侧视觉检查仍走 `ModelProvider`（`deepseek-flash`）。
 - API Key 由用户在应用内本地配置，存 Electron 安全存储。
 - **绝不**把 API Key 写入 git、日志、项目文件、普通 config JSON，也不上传任何服务器。
 - `.env` 仅用于开发环境。
@@ -61,7 +62,8 @@ apps/desktop/          Electron 应用（main / preload / renderer）
 packages/
   publication-schema/  PublicationProject 模型、校验、.xpress 序列化
   layout-engine/       几何、区域约束、程序化检查
-  agent-core/          状态机、Run 记录、预算
+  agent-core/          排版 skill、工具预算、时间线事件类型
+  agent-mastra/        基于 Mastra 的多 Agent 运行时
   agent-tools/         结构化 Agent 工具
   model-provider/      模型提供方抽象
   render-engine/       页面 HTML + Playwright 渲染
