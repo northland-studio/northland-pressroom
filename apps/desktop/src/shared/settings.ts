@@ -18,6 +18,8 @@ export interface AppSettings {
     retryLimit: number
     /** 启用的排版 skill id（内置或用户目录里的外部 skill） */
     skillIds: string[]
+    /** agent：总编辑自由编排；workflow：标准出版流程 + 人工审阅 */
+    mode: 'agent' | 'workflow'
   }
   ui: {
     theme: 'dark' | 'light'
@@ -38,7 +40,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     tokenBudget: 400_000,
     visionBudget: 5,
     retryLimit: 2,
-    skillIds: ['newspaper']
+    skillIds: ['newspaper'],
+    mode: 'agent'
   },
   ui: {
     theme: 'dark'
@@ -108,7 +111,8 @@ export function mergeSettings(partial: unknown): AppSettings {
       ),
       visionBudget: number(agent['visionBudget'], DEFAULT_SETTINGS.agent.visionBudget, 0, 50),
       retryLimit: number(agent['retryLimit'], DEFAULT_SETTINGS.agent.retryLimit, 0, 10),
-      skillIds: skillIds(agent['skillIds'], DEFAULT_SETTINGS.agent.skillIds)
+      skillIds: skillIds(agent['skillIds'], DEFAULT_SETTINGS.agent.skillIds),
+      mode: agent['mode'] === 'workflow' ? 'workflow' : 'agent'
     },
     ui: {
       theme: theme === 'light' || theme === 'dark' ? theme : DEFAULT_SETTINGS.ui.theme

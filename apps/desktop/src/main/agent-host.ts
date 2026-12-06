@@ -1,19 +1,29 @@
-import { AgentRuntime, selectSkills, type AgentTimelineEvent } from '@pressroom/agent-core'
-import { AGENT_TOOLS, type SiteBridge, type ToolContext } from '@pressroom/agent-tools'
+/**
+ * 桌面端 Agent 宿主：把 Mastra Runtime 接到 Electron 主进程。
+ *
+ * - 权威项目状态由主进程持有，Agent 的每次 commit 都推送给 Renderer；
+ * - 暂停 / 人工接管期间 Renderer 的编辑通过 resume(project) 回灌，Agent 恢复时重新读取；
+ * - 模型 API Key 只从系统凭据管理器读取，Renderer 永远拿不到；
+ * - Mastra 的 memory / 审批快照存 userData 下的 LibSQL 文件。
+ */
+import { selectSkills, type AgentTimelineEvent } from '@pressroom/agent-core'
+import { MastraHost } from '@pressroom/agent-mastra'
+import type { SiteBridge, ToolContext } from '@pressroom/agent-tools'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
-import { DeepSeekProvider, type ModelProvider } from '@pressroom/model-provider'
+import { DeepSeekProvider } from '@pressroom/model-provider'
+import type { ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import type { AppSettings } from '../shared/settings'
+import { inlineLocalImages } from './asset-inline'
 import { getModelApiKey } from './secure-store'
 import { listSkills } from './skills-store'
-import { inlineLocalImages } from './asset-inline'
 import type { SiteSession } from './site-session'
 
 export interface AgentHostDeps {
   site: SiteSession
   outDir: string
-  /** 每次启动都重新读取设置：模型与预算以设置页为准 */
+  /** 每次启动都重新读取设置：模型、预算与 skill 以设置页为准 */
   getSettings: () => Promise<AppSettings>
   emit: (event: AgentTimelineEvent) => void
   emitProject: (project: PublicationProject) => void
@@ -25,32 +35,69 @@ function pageOf(project: PublicationProject, pageId: string): PublicationProject
   return { ...project, pages }
 }
 
-/**
- * 主进程中的 Agent 宿主。
- *
- * - 运行期间权威项目状态由主进程持有，Agent 的每次 commit 都会推送给 Renderer；
- * - 暂停 / 接管期间 Renderer 的人工编辑通过 resume(project) 回灌，Agent 恢复时重新读取；
- * - 模型 API Key 只从系统凭据管理器读取，不进入项目文件与日志。
- */
 export class AgentHost {
-  private runtime: AgentRuntime | null = null
+  private readonly host: MastraHost
   private project: PublicationProject | null = null
-  private running = false
+  private paused = false
+  private provider: ModelProvider | null = null
+  private budget: ToolContext['budget'] = {
+    maxSteps: 80,
+    maxIterations: 5,
+    tokenBudget: 400_000,
+    visionBudget: 5,
+    retryLimit: 2
+  }
 
-  constructor(private readonly deps: AgentHostDeps) {}
+  constructor(private readonly deps: AgentHostDeps) {
+    this.host = new MastraHost({
+      getContext: () => this.buildContext(),
+      emit: deps.emit
+      // 暂不启用 LibSQL 文件存储：@libsql 原生模块在 asar 里需要额外解包配置，
+      // 验证通过后改为 storageUrl: join(app.getPath('userData'), 'mastra.db')
+    })
+  }
 
   get isRunning(): boolean {
-    return this.running
+    return this.host.isRunning
   }
 
   async start(project: PublicationProject, goal: string): Promise<{ runId: string }> {
-    if (this.running) throw new Error('Agent 已在运行')
+    return this.launch(project, goal)
+  }
+
+  /** 人工接管后恢复：先把 Renderer 的最新项目状态回灌，再让 Agent 重新读取 */
+  async resume(project: PublicationProject): Promise<void> {
+    this.paused = false
+    await this.launch(
+      project,
+      '人工已接管并修改了项目，请重新读取当前项目状态，继续完成尚未完成的工作。'
+    )
+  }
+
+  pause(): void {
+    this.paused = true
+    this.host.stop('paused')
+  }
+
+  stop(): void {
+    this.paused = false
+    this.host.stop('cancelled')
+  }
+
+  approve(requestId: string, approved: boolean, reason?: string): void {
+    this.host.approve(requestId, approved, reason)
+  }
+
+  // ------------------------------------------------------------------ 内部
+
+  private async launch(project: PublicationProject, goal: string): Promise<{ runId: string }> {
     const apiKey = await getModelApiKey()
     if (!apiKey) throw new Error('请先配置 DeepSeek API Key')
 
-    this.project = project
     const settings = await this.deps.getSettings()
-    const provider = new DeepSeekProvider({
+    this.project = project
+    this.budget = { ...settings.agent }
+    this.provider = new DeepSeekProvider({
       apiKey,
       textModel: settings.model.textModel,
       visionModel: settings.model.visionModel,
@@ -58,72 +105,21 @@ export class AgentHost {
       reasoningEffort: settings.model.reasoningEffort,
       structuredRepairAttempts: settings.model.structuredRepairAttempts
     })
-    this.runtime = new AgentRuntime({
-      provider,
-      tools: AGENT_TOOLS,
+
+    return this.host.start(goal, {
+      apiKey,
+      model: settings.model.textModel,
+      thinking: settings.model.thinking,
+      reasoningEffort: settings.model.reasoningEffort,
+      maxSteps: settings.agent.maxSteps,
       skills: selectSkills(await listSkills(), settings.agent.skillIds),
-      ctx: this.buildContext(provider, settings),
-      onEvent: this.deps.emit
+      mode: settings.agent.mode
     })
-
-    this.running = true
-    const done = this.runtime.start(goal)
-    const runId = this.runtime.run?.runId ?? ''
-    void done
-      .catch((error: unknown) => {
-        this.deps.emit({
-          id: `err_${Date.now()}`,
-          at: new Date().toISOString(),
-          kind: 'error',
-          title: 'Agent 运行失败',
-          detail: error instanceof Error ? error.message : String(error),
-          status: 'failed'
-        })
-      })
-      .finally(() => {
-        this.running = false
-      })
-    return { runId }
   }
 
-  pause(): void {
-    this.runtime?.pause()
-  }
-
-  /** 人工接管后恢复：先把 Renderer 的最新项目状态回灌，再让 Agent 重新读取 */
-  async resume(project: PublicationProject): Promise<void> {
-    if (!this.runtime) throw new Error('Agent 尚未启动')
-    this.project = project
-    this.running = true
-    void this.runtime
-      .resume()
-      .catch((error: unknown) => {
-        this.deps.emit({
-          id: `err_${Date.now()}`,
-          at: new Date().toISOString(),
-          kind: 'error',
-          title: 'Agent 恢复失败',
-          detail: error instanceof Error ? error.message : String(error),
-          status: 'failed'
-        })
-      })
-      .finally(() => {
-        this.running = false
-      })
-  }
-
-  stop(): void {
-    this.runtime?.stop()
-    this.running = false
-  }
-
-  approve(requestId: string, approved: boolean): void {
-    this.runtime?.approve(requestId, approved)
-  }
-
-  // ------------------------------------------------------------------ 内部
-
-  private buildContext(provider: ModelProvider, settings: AppSettings): ToolContext {
+  private buildContext(): ToolContext {
+    const provider = this.provider
+    if (!provider) throw new Error('Agent 尚未启动')
     const site: SiteBridge = {
       searchSubmissions: async (query) => {
         const page = await this.deps.site.searchSubmissions(query)
@@ -167,10 +163,11 @@ export class AgentHost {
       },
       provider,
       site,
+      // MastraHost 会覆盖成真实挂起；这里只是满足类型
       requestApproval: async () => false,
       emit: () => undefined,
-      budget: settings.agent,
-      shouldStop: () => false,
+      budget: this.budget,
+      shouldStop: () => this.paused,
       outDir: this.deps.outDir
     }
   }

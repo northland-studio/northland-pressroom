@@ -200,6 +200,9 @@ describe('MastraHost', () => {
     expect(events.some((event) => event.title === '任务理解与计划')).toBe(true)
     expect(events.some((event) => event.title.includes('按计划跳过'))).toBe(true)
     expect(events.some((event) => event.title === '版面规划与排版执行')).toBe(true)
+    // 渲染层靠 approval 事件给出「允许 / 拒绝」按钮
+    const review = events.find((event) => event.kind === 'approval')
+    expect((review?.raw as { id?: string } | undefined)?.id).toBe('review')
 
     host.approve('review', true)
     await waitFor(() => events.some((event) => event.title === 'Agent 状态：completed'))

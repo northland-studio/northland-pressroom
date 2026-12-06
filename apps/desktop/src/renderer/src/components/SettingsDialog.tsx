@@ -293,6 +293,24 @@ export default function SettingsDialog(): JSX.Element | null {
                 />
               </div>
               <div className="empty settings-hint">预算在 Agent 下一次启动时生效。</div>
+              <div className="field">
+                <label>运行模式</label>
+                <select
+                  value={draft.agent.mode}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      agent: {
+                        ...draft.agent,
+                        mode: event.target.value as AppSettings['agent']['mode']
+                      }
+                    })
+                  }
+                >
+                  <option value="agent">总编辑自由编排（可跳过 / 回退环节）</option>
+                  <option value="workflow">标准出版流程（计划 → 素材 → 排版 → 人工审阅）</option>
+                </select>
+              </div>
             </>
           )}
 

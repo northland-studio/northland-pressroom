@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@pressroom/agent-core": "workspace:*",
+    "@pressroom/agent-mastra": "workspace:*",
     "@pressroom/agent-tools": "workspace:*",
     "@pressroom/field-templates": "workspace:*",
     "@pressroom/layout-engine": "workspace:*",

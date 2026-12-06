@@ -12,6 +12,7 @@
  */
 import { Mastra } from '@mastra/core'
 import type { Agent } from '@mastra/core/agent'
+import { InMemoryStore } from '@mastra/core/storage'
 import { LibSQLStore } from '@mastra/libsql'
 import type { AgentSkill, AgentTimelineEvent } from '@pressroom/agent-core'
 import { resolveLayoutHint } from '@pressroom/agent-core'
@@ -28,7 +29,7 @@ export interface MastraHostDeps {
   /** 每次工具执行都重新取上下文：项目状态在暂停 / 接管期间会被改写 */
   getContext: () => ToolContext
   emit: (event: AgentTimelineEvent) => void
-  /** LibSQL 存储：桌面端传 userData 下的文件，测试用 :memory: */
+  /** LibSQL 存储文件路径；缺省用内存存储（审批快照不跨重启保留） */
   storageUrl?: string
   /** 覆盖工具集（测试用） */
   tools?: readonly AgentToolDefinition[]
@@ -74,6 +75,7 @@ export class MastraHost {
   private agent: Agent | null = null
   private running = false
   private abort: AbortController | null = null
+  private workflowRun: { cancel?: () => Promise<void> } | null = null
   private readonly pending = new Map<string, PendingApproval>()
 
   constructor(private readonly deps: MastraHostDeps) {}
@@ -107,10 +109,6 @@ export class MastraHost {
             editorial: roles.editorial,
             design: roles.design,
             emit: (event) => this.deps.emit(event),
-            requestReview: async (summary) => {
-              const decision = await this.waitForApproval('review', '人工审阅', summary)
-              return { approved: decision.approved, note: decision.reason }
-            },
             maxSteps: options.maxSteps
           })
         : null
@@ -123,10 +121,10 @@ export class MastraHost {
         'design-agent': roles.design
       },
       workflows: workflow === null ? undefined : ({ 'publication-workflow': workflow } as never),
-      storage: new LibSQLStore({
-        id: 'pressroom-mastra',
-        url: this.deps.storageUrl ?? ':memory:'
-      })
+      storage:
+        this.deps.storageUrl === undefined
+          ? new InMemoryStore()
+          : new LibSQLStore({ id: 'pressroom-mastra', url: this.deps.storageUrl })
     })
     this.agent = mastra.getAgentById('editor-agent') as Agent
     this.running = true
@@ -142,6 +140,7 @@ export class MastraHost {
         }>
       }
       const run = await registered.createRun()
+      this.workflowRun = run as unknown as { cancel?: () => Promise<void> }
       const stream = run.stream({ inputData: { goal } }) as StreamLike
       void this.consumeWorkflow(run, stream).finally(() => this.finish())
       return { runId: run.runId ?? '' }
@@ -187,10 +186,13 @@ export class MastraHost {
 
   /** 暂停 / 停止：中止当前流；已挂起的审批一并拒绝 */
   stop(reason: 'paused' | 'cancelled' = 'cancelled'): void {
+    this.running = false
     this.abort?.abort(new Error(reason))
+    const cancel = this.workflowRun?.cancel
+    if (cancel) void Promise.resolve(cancel.call(this.workflowRun)).catch(() => undefined)
+    this.workflowRun = null
     for (const pending of this.pending.values()) pending.resolve({ approved: false, reason })
     this.pending.clear()
-    this.running = false
   }
 
   /** 人工决定：工具调用审批、工具内部审批、工作流审阅都用这一个入口 */
@@ -217,6 +219,7 @@ export class MastraHost {
   private finish(): void {
     this.running = false
     this.abort = null
+    this.workflowRun = null
   }
 
   /** 注入版式提示，并把工具内部的 requestApproval 变成真实挂起 */
@@ -265,6 +268,8 @@ export class MastraHost {
 
         this.emit({ kind: 'state', title: `Agent 状态：waiting_human（${approval.toolName}）` })
         const decision = await this.waitForApproval(approval.toolCallId, approval.toolName)
+        // 等待期间被暂停 / 停止：不再续跑，直接收尾
+        if (!this.running) break
         this.emit({ kind: 'state', title: 'Agent 状态：running' })
         const next = decision.approved
           ? await this.agent.approveToolCall({ runId, toolCallId: approval.toolCallId })
@@ -290,15 +295,29 @@ export class MastraHost {
 
     try {
       while (current !== null) {
+        let summary = ''
         for await (const chunk of current.fullStream) {
           const timelineEvent = chunkToTimelineEvent(chunk)
           if (timelineEvent) this.deps.emit(timelineEvent)
+          const payload = (chunk as { payload?: Record<string, unknown> }).payload
+          const suspendPayload = payload?.['suspendPayload'] as { summary?: string } | undefined
+          if (typeof suspendPayload?.summary === 'string') summary = suspendPayload.summary
         }
         const result = current.result === undefined ? undefined : await current.result
         if (result?.status !== 'suspended') break
 
         this.emit({ kind: 'state', title: 'Agent 状态：waiting_human（人工审阅）' })
+        // 工作流审阅不走工具审批 chunk，pending 事件由这里补发，渲染层才能给出「允许 / 拒绝」
+        this.emit({
+          kind: 'approval',
+          title: '需要确认：人工审阅',
+          detail: summary.length > 0 ? summary : undefined,
+          status: 'pending',
+          raw: { id: 'review', toolName: '人工审阅' }
+        })
         const decision = await this.waitForApproval('review', '人工审阅')
+        // 等待期间被暂停 / 停止：run 已取消，不再 resume
+        if (!this.running) break
         this.emit({ kind: 'state', title: 'Agent 状态：running' })
         const next = run.resume({
           step: 'review',
@@ -329,12 +348,8 @@ export class MastraHost {
 
   private waitForApproval(
     requestId: string,
-    toolName: string,
-    detail?: string
+    toolName: string
   ): Promise<{ approved: boolean; reason?: string }> {
-    if (detail !== undefined) {
-      this.emit({ kind: 'state', title: `等待人工确认：${toolName}` })
-    }
     return new Promise((resolve) => {
       this.pending.set(requestId, { toolName, resolve })
     })

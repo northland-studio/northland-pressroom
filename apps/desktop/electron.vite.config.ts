@@ -7,6 +7,7 @@ const WORKSPACE_PACKAGES = [
   '@pressroom/publication-schema',
   '@pressroom/layout-engine',
   '@pressroom/agent-core',
+  '@pressroom/agent-mastra',
   '@pressroom/agent-tools',
   '@pressroom/model-provider',
   '@pressroom/render-engine',

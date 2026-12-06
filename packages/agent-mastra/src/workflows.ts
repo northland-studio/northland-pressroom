@@ -17,8 +17,6 @@ export interface PublicationWorkflowDeps {
   editorial: Agent
   design: Agent
   emit: (event: AgentTimelineEvent) => void
-  /** 人工审阅：挂起等待用户决定 */
-  requestReview: (summary: string) => Promise<{ approved: boolean; note?: string }>
   maxSteps: number
 }
 

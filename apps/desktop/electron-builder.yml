@@ -9,7 +9,8 @@ directories:
 files:
   - out/**/*
   - package.json
-  # playwright 随 extraResources 携带，不进 asar
+  # 主进程 bundle 已包含 Mastra / zod 等全部运行时依赖，asar 不需要 node_modules；
+  # playwright 走 extraResources（runtime/node_modules）
   - '!node_modules/**/*'
 
 asar: true
