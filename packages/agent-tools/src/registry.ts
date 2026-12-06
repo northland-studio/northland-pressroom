@@ -5,6 +5,7 @@ export const AGENT_TOOL_NAMES = [
   'get_project',
   'get_regions',
   'get_elements',
+  'create_page',
   'create_text',
   'update_text',
   'create_image',

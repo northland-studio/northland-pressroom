@@ -48,7 +48,7 @@
 
 读：`get_project`、`get_regions`、`get_elements`、`inspect_layout`
 
-写：`create_text`、`update_text`、`create_image`、`update_image`、`move_element`、`resize_element`、`rotate_element`、`delete_element`、`group_elements`、`ungroup_elements`
+写：`create_page`、`create_text`、`update_text`、`create_image`、`update_image`、`move_element`、`resize_element`、`rotate_element`、`delete_element`、`group_elements`、`ungroup_elements`
 
 版面与检查：`create_layout_plan`、`apply_layout_plan`、`render_page`、`run_programmatic_check`、`run_visual_check`
 
@@ -61,12 +61,15 @@
 - 每个工具先检查 `ctx.shouldStop()`，为真时返回 `{ ok: false, reason: 'agent_stopped' }`。
 - 版面相关的工具（读 / 写 / 巡检 / 渲染）都接受可选 `page_id`，缺省第一页；页面不存在时返回 `{ ok: false, reason: '页面 X 不存在' }`。
 - 写操作一律走 `publication-schema` 的 operations（`source: 'agent'`，布局方案用 `'agent_batch'`，并把 `page_id` 透传成 `pageId`）；`changed === false` 时返回 `{ ok: false, reason }`，不抛异常。
-- Agent **不能**新建区域、不能调整区域尺寸；空间不足时只能 `request_human_approval`。
-- Agent **不能**新建、复制、删除、移动或重命名页面：页面结构属于人工权限，没有任何工具暴露这些动作，operations 层也会直接拒绝 Agent 来源。
+- Agent **不能**新建区域、不能调整区域尺寸；空间不足时用 `create_page` 扩版（新页自带工作区），或 `request_human_approval`。
+- Agent **可以新建页面**（`create_page`：默认生成整页工作区，或 `copy_regions_from_page_id` 复用某页区域结构、不带元素），但**不能**复制 / 删除 / 移动 / 重命名页面，operations 层对这些动作仍然拒绝 Agent 来源；Agent 新建的页面只能包含未锁定的 `agent_workspace` 区域，且不能直接带入元素。
+- 文字样式可完整调整：`fontFamily`（CSS 字体族）、`fontSize`、`fontWeight`、`letterSpacing`、`lineHeight`、`textAlign`、`color`、`backgroundColor`、`borderColor` / `borderWidth` / `borderRadius`、`opacity`；图片另有 `objectFit`。`create_layout_plan` 的条目与 `apply_layout_plan` 的 spec 同样支持这些字段。
+- `search_submissions` 额外返回 `images[]`（从投稿 `files[]` 里筛出的可直接插图地址，含 `url` / `name` / `width` / `height`），可直接作为 `create_image` 或布局方案条目的 `uri`。
 - `get_project` 返回页面摘要（`pageCount` 与每页 `id` / `name` / `canvas` / 区域数 / 元素数），Agent 先读摘要再决定操作哪一页。
 - `run_programmatic_check` 覆盖项目里的每一页，结果带 `pageId`。
 - 需要人工确认的工具：`delete_element`、`request_human_approval`，以及 `apply_layout_plan`（当方案中任一元素超出所属区域时）。
 - `run_visual_check` 先真实渲染指定页的 PNG，再把图片以 `data:image/png;base64,...` 交给视觉模型，要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）。
+- 渲染前主进程会把本地与远程图片统一内联成 data URL（`inlineLocalImages`），避免 Playwright 在 `about:blank` 源下加载失败导致渲染出空白图。
 
 ## 六、写入边界
 
@@ -74,7 +77,7 @@
 - `static`、`program_field`、`human_locked` 区域与任何 `locked` 元素一律拒绝，返回拒绝原因。
 - 没有 `regionId` 的元素视为越界，Agent 不得创建。
 - 写入只在 `page_id` 指向的那一页内解析区域与元素；跨页的 `regionId` 不成立。
-- 页面结构（新增 / 复制 / 删除 / 移动 / 重命名）只能由人工完成。
+- 页面结构：Agent 只能新增页面；复制 / 删除 / 移动 / 重命名只能由人工完成。
 - 越界时不抛异常，而是把原因交回模型，由模型决定换工具或请求人工处理。
 
 ## 七、来源与引用
@@ -86,7 +89,8 @@
 
 ## 八、HITL
 
-- 控制栏：`Run` / `Pause` / `Resume` / `Stop` / `Take Over` / `Undo Agent Changes`。
+- 控制栏：`Run` / `Pause` / `Resume` / `Stop` / `Take Over` / `Undo Agent Changes`；待确认卡片与控制栏固定在 Agent 面板底部（时间线滚动不会把它们挤出可视区）。
+- Agent 面板底部提供自然语言指令输入（Ctrl+Enter 发送）：指令作为 `agent.start(project, goal)` 的目标，Agent 在既有工具权限内自行完成（例如「把头条字号调大、换成衬线字体，并补一张投稿配图」）。
 - `Take Over` 会先 `pause()` 并在界面上显示 `HUMAN CONTROL`；`Resume` 时主进程先接收 Renderer 的最新项目状态，再让 Agent 重新读取。
 - 人工确认有三条真实通路，统一走 `agent:approve`：
   - Mastra 原生工具审批（`requireApproval`）：流里出现 `tool-call-approval`，宿主挂起等待决定，再 `approveToolCall` / `declineToolCall` 续跑；

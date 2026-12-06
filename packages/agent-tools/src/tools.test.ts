@@ -228,6 +228,110 @@ describe('agent tools', () => {
     expect(project.history.entries[0]?.source).toBe('agent')
   })
 
+  it('create_text / update_text 可以调整字体族与字距等完整样式', async () => {
+    const harness = createHarness()
+    await toolOf('create_text').execute(
+      {
+        regionId: 'r_agent',
+        text: '衬线标题',
+        style: { fontFamily: '"Noto Serif SC", serif', letterSpacing: 2, backgroundColor: '#f5f5f5' }
+      },
+      harness.ctx
+    )
+    expect(firstElement(harness.getProject()).style).toMatchObject({
+      fontFamily: '"Noto Serif SC", serif',
+      letterSpacing: 2,
+      backgroundColor: '#f5f5f5'
+    })
+
+    const elementId = firstElement(harness.getProject()).id
+    await toolOf('update_text').execute(
+      { elementId, style: { fontFamily: 'SimSun', borderWidth: 2, borderColor: '#0a1b33' } },
+      harness.ctx
+    )
+    expect(firstElement(harness.getProject()).style).toMatchObject({
+      fontFamily: 'SimSun',
+      borderWidth: 2,
+      borderColor: '#0a1b33'
+    })
+  })
+
+  it('create_page 新增带 agent_workspace 的页面，并可复用某页区域结构', async () => {
+    const harness = createHarness()
+    const created = await toolOf('create_page').execute({ name: '第二版' }, harness.ctx)
+    expect(created).toMatchObject({ ok: true, name: '第二版' })
+
+    const project = harness.getProject()
+    expect(project.pages).toHaveLength(2)
+    const page = project.pages[1]!
+    expect(page.elements).toHaveLength(0)
+    expect(page.regions).toHaveLength(1)
+    expect(page.regions[0]).toMatchObject({ type: 'agent_workspace', locked: false })
+
+    // 新页的工作区可以直接排版
+    const regionId = page.regions[0]!.id
+    const placed = await toolOf('create_text').execute(
+      { page_id: page.id, regionId, text: '第二版标题' },
+      harness.ctx
+    )
+    expect(placed).toMatchObject({ ok: true })
+
+    const copied = await toolOf('create_page').execute(
+      { name: '第三版', copy_regions_from_page_id: page.id },
+      harness.ctx
+    )
+    expect(copied).toMatchObject({ ok: true })
+    const third = harness.getProject().pages[2]!
+    expect(third.regions[0]?.type).toBe('agent_workspace')
+    // 复用区域结构不带元素
+    expect(third.elements).toHaveLength(0)
+  })
+
+  it('search_submissions 提取可直接插图的图片地址', async () => {
+    const harness = createHarness()
+    harness.setSite({
+      ...SITE,
+      searchSubmissions: async () => ({
+        total: 1,
+        items: [
+          {
+            id: 'sub_9',
+            title: '带图投稿',
+            files: [
+              {
+                kind: 'image',
+                url: 'https://cdn.xuanjian.top/pressroom/a.png',
+                name: 'a.png',
+                mimeType: 'image/png',
+                size: 1024,
+                width: 800,
+                height: 600
+              },
+              {
+                kind: 'attachment',
+                url: 'https://cdn.xuanjian.top/pressroom/b.pdf',
+                name: 'b.pdf',
+                mimeType: 'application/pdf',
+                size: 2048
+              }
+            ]
+          }
+        ]
+      })
+    })
+
+    const result = (await toolOf('search_submissions').execute({}, harness.ctx)) as {
+      ok: boolean
+      images: { url: string; name?: string }[]
+    }
+    expect(result.ok).toBe(true)
+    expect(result.images).toHaveLength(1)
+    expect(result.images[0]).toMatchObject({
+      url: 'https://cdn.xuanjian.top/pressroom/a.png',
+      name: 'a.png'
+    })
+  })
+
   it('delete_element 先请求批准，被拒绝时拒绝删除', async () => {
     const harness = createHarness()
     await toolOf('create_text').execute({ regionId: 'r_agent', text: '待删除' }, harness.ctx)

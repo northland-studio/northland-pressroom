@@ -258,18 +258,79 @@ describe('publication-schema operations', () => {
     expect(missing.changed).toBe(false)
   })
 
-  it('页面结构变更属于人工权限，Agent 一律被拒绝', () => {
+  it('Agent 可以新增页面，但复制 / 删除 / 移动 / 重命名仍被拒绝', () => {
     const base = createEmptyProject({ publicationType: 'xuanjian-weekly', title: '第 86 期' })
     for (const source of ['agent', 'agent_batch'] as const) {
-      expect(addPage(base, undefined, source).changed).toBe(false)
-      expect(addPage(base, undefined, source).reason).toContain('人工权限')
+      const added = addPage(base, undefined, source)
+      expect(added.changed).toBe(true)
+      expect(added.project.pages).toHaveLength(2)
       expect(duplicatePage(base, 'page_1', source).changed).toBe(false)
+      expect(duplicatePage(base, 'page_1', source).reason).toContain('人工权限')
       expect(deletePage(base, 'page_1', source).changed).toBe(false)
       expect(renamePage(base, 'page_1', '改名', source).changed).toBe(false)
       expect(movePage(base, 'page_1', 0, source).changed).toBe(false)
     }
     expect(base.pages).toHaveLength(1)
     expect(base.history.entries).toHaveLength(0)
+  })
+
+  it('Agent 新建页面只能带未锁定的 agent_workspace 区域，且不能直接带入元素', () => {
+    const base = createEmptyProject({ publicationType: 'xuanjian-weekly', title: '第 86 期' })
+    const lockedRegion = addPage(base, undefined, 'agent').project
+    expect(lockedRegion.pages).toHaveLength(2)
+
+    const withStatic = addPage(
+      base,
+      {
+        name: '违规页',
+        regions: [
+          { id: 'r1', type: 'static', name: '底图', x: 0, y: 0, width: 100, height: 100, locked: true }
+        ]
+      },
+      'agent'
+    )
+    expect(withStatic.changed).toBe(false)
+    expect(withStatic.reason).toContain('agent_workspace')
+
+    const withElements = addPage(
+      base,
+      {
+        name: '带元素',
+        regions: [
+          {
+            id: 'r2',
+            type: 'agent_workspace',
+            name: '工作区',
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            locked: false
+          }
+        ],
+        elements: [
+          {
+            id: 'e1',
+            type: 'Text',
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+            rotation: 0,
+            zIndex: 1,
+            visible: true,
+            locked: false,
+            content: 'x',
+            style: {},
+            regionId: 'r2',
+            sourceRef: null
+          }
+        ]
+      },
+      'agent'
+    )
+    expect(withElements.changed).toBe(false)
+    expect(withElements.reason).toContain('不能直接带入元素')
   })
 
   it('至少保留一页', () => {

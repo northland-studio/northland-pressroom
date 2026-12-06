@@ -443,15 +443,16 @@ export default function CanvasView(): JSX.Element {
                       width: box.width,
                       height: box.height,
                       transform: element.rotation ? `rotate(${element.rotation}deg)` : undefined,
+                      fontFamily: element.style.fontFamily,
                       fontSize: element.style.fontSize,
                       fontWeight: element.style.fontWeight,
+                      letterSpacing: element.style.letterSpacing,
                       color: element.style.color,
-                      backgroundColor:
-                        element.type === 'Shape' ? element.style.backgroundColor : undefined,
-                      border:
-                        element.type === 'Shape' && element.style.borderWidth
-                          ? `${element.style.borderWidth}px solid ${element.style.borderColor ?? '#0049AD'}`
-                          : undefined,
+                      backgroundColor: element.style.backgroundColor,
+                      border: element.style.borderWidth
+                        ? `${element.style.borderWidth}px solid ${element.style.borderColor ?? '#0049AD'}`
+                        : undefined,
+                      borderRadius: element.style.borderRadius,
                       textAlign: element.style.textAlign,
                       lineHeight: element.style.lineHeight,
                       opacity: element.style.opacity
@@ -481,7 +482,11 @@ export default function CanvasView(): JSX.Element {
                         <img
                           src={element.content}
                           alt=""
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: element.style.objectFit ?? 'cover'
+                          }}
                         />
                       ) : (
                         <span style={{ color: '#7a8aa0', fontSize: 20 }}>图片框</span>

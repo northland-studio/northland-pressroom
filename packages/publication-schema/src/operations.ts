@@ -19,7 +19,7 @@ import type {
  * - 每次成功修改都会写入 history（来源 manual / agent / agent_batch），支持 undo / redo。
  * - Agent（source !== 'manual'）只能操作 agent_workspace 区域内的未锁定元素；
  *   static / human_locked / 已锁定区域一律拒绝，必须先请求人工批准。
- * - 页面结构（新增 / 复制 / 删除 / 移动 / 重命名）属于人工权限，Agent 调用一律拒绝。
+ * - 页面结构：Agent 可以新增页面（内容不足时扩版），但复制 / 删除 / 移动 / 重命名仍属人工权限。
  */
 
 export interface OperationResult {
@@ -40,7 +40,7 @@ export interface PageDraft {
 
 const AGENT_SOURCES: HistorySource[] = ['agent', 'agent_batch']
 
-const AGENT_PAGE_REASON = '页面结构属于人工权限，Agent 不得新增、复制、删除、移动或重命名页面'
+const AGENT_PAGE_REASON = '页面结构属于人工权限，Agent 不得复制、删除、移动或重命名页面'
 
 function isAgent(source: HistorySource): boolean {
   return AGENT_SOURCES.includes(source)
@@ -509,7 +509,6 @@ export function addPage(
   page?: PageDraft,
   source: HistorySource = 'manual'
 ): OperationResult {
-  if (isAgent(source)) return unchanged(project, AGENT_PAGE_REASON)
   const id = page?.id ?? createId('page')
   if (project.pages.some((existing) => existing.id === id)) {
     return unchanged(project, `页面 ${id} 已存在`)
@@ -521,6 +520,18 @@ export function addPage(
     elements: structuredClone(page?.elements ?? [])
   }
   if (page?.background) next.background = structuredClone(page.background)
+  // Agent 新增页面时只允许带 agent_workspace 区域：不允许借新页面绕过区域权限
+  if (isAgent(source)) {
+    const blocked = next.regions.find(
+      (region) => region.type !== 'agent_workspace' || region.locked
+    )
+    if (blocked) {
+      return unchanged(project, `Agent 新建页面只能包含未锁定的 agent_workspace 区域（${blocked.name}）`)
+    }
+    if (next.elements.length > 0) {
+      return unchanged(project, 'Agent 新建页面时不能直接带入元素，请创建后再用排版工具填充')
+    }
+  }
   return commitPages(project, next.id, [...project.pages, next], source, `新建页面「${next.name}」`)
 }
 

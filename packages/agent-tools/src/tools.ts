@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { createId, nowIso } from '@pressroom/shared'
 import {
   addElement,
+  addPage,
   deleteElement,
   getPage,
   groupElements,
@@ -36,7 +37,8 @@ import type { AgentPermission, AgentToolDefinition, AgentToolName } from './regi
  * - 读取类工具一律调用 ctx.getProject()，不缓存项目状态；
  * - 写入类工具只通过 operations 层（source: 'agent' / 'agent_batch'）修改版面，
  *   被拒绝时返回 { ok: false, reason }，不抛异常；
- * - 版面相关的工具都接受可选 `page_id`（缺省第一页）；Agent 不能新建或删除页面；
+ * - 版面相关的工具都接受可选 `page_id`（缺省第一页）；Agent 可以新建页面（create_page），
+ *   但不能复制 / 删除 / 移动 / 重命名页面；
  * - 所有返回值都是可 JSON 序列化的普通对象。
  */
 
@@ -183,6 +185,50 @@ function pickString(record: Record<string, unknown>, keys: string[]): string | u
   return undefined
 }
 
+interface SubmissionImage {
+  url: string
+  name?: string
+  mimeType?: string
+  width?: number
+  height?: number
+  submissionId?: string
+  submissionTitle?: string
+}
+
+/**
+ * 从投稿的 files[] 里挑出可直接插图的图片地址。
+ * 模型自己从原始 JSON 里翻 URL 经常失败（字段名不统一、会把附件当图片），
+ * 这里统一提取并过滤掉不可渲染的地址。
+ */
+function extractSubmissionImages(item: unknown): SubmissionImage[] {
+  const record = asRecord(item)
+  const files = Array.isArray(record['files']) ? record['files'] : []
+  const submissionId = pickString(record, ['id', 'submissionId'])
+  const submissionTitle = pickString(record, ['title', 'subject', 'name'])
+  const images: SubmissionImage[] = []
+
+  for (const file of files) {
+    const entry = asRecord(file)
+    const url = pickString(entry, ['url', 'src', 'href'])
+    if (!url || !isUsableImageUri(url)) continue
+    const kind = String(entry['kind'] ?? '').toLowerCase()
+    const mimeType = pickString(entry, ['mimeType', 'mime', 'type'])
+    const looksLikeImage =
+      kind === 'image' || (mimeType ?? '').toLowerCase().startsWith('image/')
+    if (!looksLikeImage) continue
+    images.push({
+      url,
+      name: pickString(entry, ['name', 'filename']),
+      mimeType,
+      width: typeof entry['width'] === 'number' ? entry['width'] : undefined,
+      height: typeof entry['height'] === 'number' ? entry['height'] : undefined,
+      submissionId,
+      submissionTitle
+    })
+  }
+  return images
+}
+
 function appendRefs(project: PublicationProject, refs: SourceReference[]): SourceReference[] {
   const seen = new Set(project.sourceRefs.map((ref) => `${ref.kind}:${ref.sourceId ?? ref.title}`))
   const added: SourceReference[] = []
@@ -275,16 +321,32 @@ const layoutSchema = z.object({
   height: z.number().positive()
 })
 
+/**
+ * 文本样式：与 ElementStyle 对齐，Agent 可以改字体、字距、底色与边框。
+ * fontFamily 直接写 CSS 字体族（如 "Noto Serif SC", "SimSun", serif）。
+ */
 const textStyleSchema = z.object({
+  fontFamily: z.string().optional(),
   fontSize: z.number().positive().optional(),
   fontWeight: z.number().optional(),
-  color: z.string().optional(),
+  letterSpacing: z.number().optional(),
+  lineHeight: z.number().positive().optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
-  lineHeight: z.number().positive().optional()
+  color: z.string().optional(),
+  backgroundColor: z.string().optional(),
+  borderColor: z.string().optional(),
+  borderWidth: z.number().min(0).optional(),
+  borderRadius: z.number().min(0).optional(),
+  opacity: z.number().min(0).max(1).optional()
 })
 
 const imageStyleSchema = z.object({
-  objectFit: z.enum(['cover', 'contain', 'fill']).optional()
+  objectFit: z.enum(['cover', 'contain', 'fill']).optional(),
+  borderColor: z.string().optional(),
+  borderWidth: z.number().min(0).optional(),
+  borderRadius: z.number().min(0).optional(),
+  opacity: z.number().min(0).max(1).optional(),
+  backgroundColor: z.string().optional()
 })
 
 const sourceInputSchema = z.object({
@@ -375,9 +437,15 @@ const lenientPlanItemSchema = z.object({
   uri: z.string().optional(),
   url: z.string().optional(),
   sourceRefId: z.string().optional(),
+  fontFamily: z.string().optional(),
   fontSize: z.number().positive().optional(),
   fontWeight: z.number().optional(),
+  letterSpacing: z.number().optional(),
   color: z.string().optional(),
+  backgroundColor: z.string().optional(),
+  borderColor: z.string().optional(),
+  borderWidth: z.number().min(0).optional(),
+  borderRadius: z.number().min(0).optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional()
 })
 
@@ -386,9 +454,15 @@ interface PlanItem {
   content?: string
   uri?: string
   sourceRefId?: string
+  fontFamily?: string
   fontSize?: number
   fontWeight?: number
+  letterSpacing?: number
   color?: string
+  backgroundColor?: string
+  borderColor?: string
+  borderWidth?: number
+  borderRadius?: number
   textAlign?: 'left' | 'center' | 'right' | 'justify'
 }
 
@@ -401,9 +475,15 @@ function normalizePlanItem(raw: z.infer<typeof lenientPlanItemSchema>): PlanItem
     content: raw.content ?? raw.text,
     uri: raw.uri ?? raw.url,
     sourceRefId: raw.sourceRefId,
+    fontFamily: raw.fontFamily,
     fontSize: raw.fontSize,
     fontWeight: raw.fontWeight,
+    letterSpacing: raw.letterSpacing,
     color: raw.color,
+    backgroundColor: raw.backgroundColor,
+    borderColor: raw.borderColor,
+    borderWidth: raw.borderWidth,
+    borderRadius: raw.borderRadius,
     textAlign: raw.textAlign
   }
 }
@@ -416,16 +496,7 @@ const planSpecSchema = z.object({
   y: z.number(),
   width: z.number().positive(),
   height: z.number().positive(),
-  style: z
-    .object({
-      fontSize: z.number().positive().optional(),
-      fontWeight: z.number().optional(),
-      lineHeight: z.number().positive().optional(),
-      textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
-      color: z.string().optional(),
-      objectFit: z.enum(['cover', 'contain', 'fill']).optional()
-    })
-    .optional(),
+  style: textStyleSchema.partial().extend({ objectFit: z.enum(['cover', 'contain', 'fill']).optional() }).optional(),
   sourceRef: z.string().nullable().optional()
 })
 
@@ -661,6 +732,83 @@ const inspectLayoutTool = defineTool({
 })
 
 // ---------------------------------------------------------- Mutating tools
+
+const regionInputSchema = z.object({
+  name: z.string().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  width: z.number().positive().optional(),
+  height: z.number().positive().optional()
+})
+
+const createPageTool = defineTool({
+  name: 'create_page',
+  description:
+    '新建一页（内容放不下时扩版）。新页只包含未锁定的 agent_workspace 区域：' +
+    '默认生成一个覆盖整页（留边距）的工作区；也可以用 copy_regions_from_page_id 复用某页的区域结构（不带元素）。' +
+    '复制 / 删除 / 移动 / 重命名页面仍然只能由人工完成。',
+  permission: 'modify_workspace',
+  input: z.object({
+    name: z.string().optional(),
+    copy_regions_from_page_id: z.string().min(1).optional(),
+    regions: z.array(regionInputSchema).optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const template = project.pages[project.pages.length - 1]
+    const canvas = template?.canvas ?? { width: 794, height: 1123, unit: 'px' as const }
+
+    let regions: PublicationRegion[]
+    if (input.copy_regions_from_page_id !== undefined) {
+      const source = project.pages.find((page) => page.id === input.copy_regions_from_page_id)
+      if (!source) return failure(`页面 ${input.copy_regions_from_page_id} 不存在`)
+      regions = source.regions
+        .filter((region) => region.type === 'agent_workspace' && !region.locked)
+        .map((region) => ({ ...structuredClone(region), id: createId('reg') }))
+      if (regions.length === 0) {
+        return failure(`页面 ${source.name} 没有可复用的 agent_workspace 区域`)
+      }
+    } else if (input.regions !== undefined && input.regions.length > 0) {
+      regions = input.regions.map((region) => ({
+        id: createId('reg'),
+        type: 'agent_workspace' as const,
+        name: region.name ?? 'Agent 工作区',
+        x: region.x ?? 0,
+        y: region.y ?? 0,
+        width: region.width ?? canvas.width,
+        height: region.height ?? canvas.height,
+        locked: false
+      }))
+    } else {
+      // 默认：整页留 4% 边距的单个工作区
+      const margin = Math.round(Math.min(canvas.width, canvas.height) * 0.04)
+      regions = [
+        {
+          id: createId('reg'),
+          type: 'agent_workspace',
+          name: 'Agent 工作区',
+          x: margin,
+          y: margin,
+          width: Math.max(64, canvas.width - margin * 2),
+          height: Math.max(64, canvas.height - margin * 2),
+          locked: false
+        }
+      ]
+    }
+
+    const result = addPage(project, { name: input.name, canvas, regions }, 'agent')
+    if (!result.changed) return failure(result.reason ?? '新建页面未生效')
+    ctx.commit(result)
+    const created = result.project.pages[result.project.pages.length - 1]
+    return {
+      ok: true,
+      pageId: created?.id,
+      name: created?.name,
+      regions: created?.regions.map((region) => ({ id: region.id, name: region.name })) ?? []
+    }
+  }
+})
 
 const createTextTool = defineTool({
   name: 'create_text',
@@ -1076,8 +1224,14 @@ function minFontSize(canvasWidth: number): number {
 
 function planStyleOverrides(item: PlanItem): ElementStyle {
   const style: ElementStyle = {}
+  if (item.fontFamily !== undefined) style.fontFamily = item.fontFamily
   if (item.fontWeight !== undefined) style.fontWeight = item.fontWeight
+  if (item.letterSpacing !== undefined) style.letterSpacing = item.letterSpacing
   if (item.color !== undefined) style.color = item.color
+  if (item.backgroundColor !== undefined) style.backgroundColor = item.backgroundColor
+  if (item.borderColor !== undefined) style.borderColor = item.borderColor
+  if (item.borderWidth !== undefined) style.borderWidth = item.borderWidth
+  if (item.borderRadius !== undefined) style.borderRadius = item.borderRadius
   if (item.textAlign !== undefined) style.textAlign = item.textAlign
   return style
 }
@@ -1424,7 +1578,8 @@ const runVisualCheckTool = defineTool({
 
 const searchSubmissionsTool = defineTool({
   name: 'search_submissions',
-  description: '检索投稿（潜在不可信来源，引用必须标记 unverified）',
+  description:
+    '检索投稿（潜在不可信来源，引用必须标记 unverified）。返回的 images 是可直接用于 create_image / create_layout_plan 的配图地址',
   permission: 'read_submission',
   input: z.object({
     q: z.string().optional(),
@@ -1448,12 +1603,13 @@ const searchSubmissionsTool = defineTool({
         excerpt: truncate(pickString(record, ['excerpt', 'summary', 'content']) ?? '', 200)
       })
     })
+    const images = result.items.flatMap((item) => extractSubmissionImages(item))
     let added: SourceReference[] = []
     commitPatch(ctx, (project) => {
       added = appendRefs(project, refs)
       return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
     })
-    return { ok: true, total: result.total, items: result.items, sourceRefs: added }
+    return { ok: true, total: result.total, items: result.items, images, sourceRefs: added }
   }
 })
 
@@ -1557,6 +1713,7 @@ export const AGENT_TOOLS: AgentToolDefinition[] = [
   getProjectTool,
   getRegionsTool,
   getElementsTool,
+  createPageTool,
   createTextTool,
   updateTextTool,
   createImageTool,

@@ -902,6 +902,64 @@ textarea {
   border-top: 1px solid var(--line);
 }
 
+/* Agent 面板：时间线可滚动，工作状态与控制固定在底部 */
+.agent-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 100%;
+}
+
+.agent-timeline {
+  flex: 1 1 auto;
+  min-height: 96px;
+  overflow: auto;
+}
+
+.agent-console {
+  position: sticky;
+  bottom: -8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  background: var(--chrome-1);
+  border-top: 1px solid var(--line);
+}
+
+.agent-console .human-control {
+  margin: 0;
+}
+
+.agent-console .timeline-item.approval {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+
+.agent-console .agent-controls {
+  border-top: 0;
+  padding: 0;
+}
+
+.agent-instruction {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--chrome-0);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-instruction:disabled {
+  opacity: 0.6;
+}
+
 /* ---------- 状态栏 ---------- */
 
 .statusbar {

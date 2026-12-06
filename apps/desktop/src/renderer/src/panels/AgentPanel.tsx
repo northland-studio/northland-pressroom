@@ -8,6 +8,8 @@ interface PendingApproval {
   detail?: string
 }
 
+const DEFAULT_GOAL = '完成本期周报排版'
+
 export default function AgentPanel(): JSX.Element {
   const project = useWorkbench((s) => s.project)
   const events = useWorkbench((s) => s.agentEvents)
@@ -24,6 +26,7 @@ export default function AgentPanel(): JSX.Element {
   const loadProviderConfig = useWorkbench((s) => s.loadProviderConfig)
   const setSettingsOpen = useWorkbench((s) => s.setSettingsOpen)
   const [resolved, setResolved] = useState<string[]>([])
+  const [instruction, setInstruction] = useState('')
 
   useEffect(() => {
     void loadProviderConfig()
@@ -66,6 +69,26 @@ export default function AgentPanel(): JSX.Element {
     }
   }
 
+  const start = (goal: string): void => {
+    if (!project) return
+    if (!hasApiKey) {
+      showToast('请先配置 DeepSeek API Key')
+      return
+    }
+    setAgentRunning(true)
+    void call(() => window.pressroom.agent.start(project, goal))
+  }
+
+  const send = (): void => {
+    const goal = instruction.trim()
+    if (goal.length === 0) {
+      start(DEFAULT_GOAL)
+      return
+    }
+    setInstruction('')
+    start(goal)
+  }
+
   return (
     <Panel
       id="agent"
@@ -81,121 +104,139 @@ export default function AgentPanel(): JSX.Element {
         </label>
       }
     >
-      {humanControl && <div className="human-control">人工接管中</div>}
-
-      {pending.map((approval) => (
-        <div key={approval.id} className="timeline-item" data-status="running">
-          <span className="dot" />
-          <div style={{ flex: 1 }}>
-            <div className="title">需要确认：{approval.title}</div>
-            {approval.detail && <div className="detail">{approval.detail}</div>}
-            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-              <button
-                className="btn btn-primary"
-                onClick={() => {
-                  setResolved((prev) => [...prev, approval.id])
-                  void call(() => window.pressroom.agent.approve(approval.id, true))
-                }}
-              >
-                允许
-              </button>
-              <button
-                className="btn btn-danger"
-                onClick={() => {
-                  setResolved((prev) => [...prev, approval.id])
-                  void call(() => window.pressroom.agent.approve(approval.id, false))
-                }}
-              >
-                拒绝
-              </button>
+      <div className="agent-panel">
+        <div className="agent-timeline">
+          {events.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
+          {events.map((event) => (
+            <div key={event.id} className="timeline-item" data-status={event.status ?? 'pending'}>
+              <span className="dot" />
+              <div style={{ minWidth: 0 }}>
+                <div className="title">{event.title}</div>
+                {event.detail && <div className="detail">{event.detail}</div>}
+                {debugMode && event.raw !== undefined && (
+                  <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
+                )}
+              </div>
             </div>
-          </div>
+          ))}
         </div>
-      ))}
 
-      {events.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
-      {events.map((event) => (
-        <div key={event.id} className="timeline-item" data-status={event.status ?? 'pending'}>
-          <span className="dot" />
-          <div style={{ minWidth: 0 }}>
-            <div className="title">{event.title}</div>
-            {event.detail && <div className="detail">{event.detail}</div>}
-            {debugMode && event.raw !== undefined && (
-              <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
-            )}
-          </div>
-        </div>
-      ))}
+        {/* 底部固定控制台：待确认、指令输入与运行控制始终可见，不会被时间线挤出可视区 */}
+        <div className="agent-console">
+          {humanControl && <div className="human-control">人工接管中</div>}
 
-      <div className="agent-controls" style={{ borderTop: 0, padding: '8px 0 0' }}>
-        <button
-          className="btn btn-primary"
-          disabled={!project || humanControl || agentRunning}
-          onClick={() => {
-            if (!project) return
-            if (!hasApiKey) {
-              showToast('请先配置 DeepSeek API Key')
-              return
+          {pending.map((approval) => (
+            <div key={approval.id} className="timeline-item approval" data-status="running">
+              <span className="dot" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="title">需要确认：{approval.title}</div>
+                {approval.detail && <div className="detail">{approval.detail}</div>}
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setResolved((prev) => [...prev, approval.id])
+                      void call(() => window.pressroom.agent.approve(approval.id, true))
+                    }}
+                  >
+                    允许
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    onClick={() => {
+                      setResolved((prev) => [...prev, approval.id])
+                      void call(() => window.pressroom.agent.approve(approval.id, false))
+                    }}
+                  >
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+
+          <textarea
+            className="agent-instruction"
+            rows={3}
+            value={instruction}
+            placeholder={
+              agentRunning
+                ? 'Agent 运行中：暂停或停止后可下达新指令'
+                : '用自然语言告诉 Agent 要做什么，例如「把头条字号调大、换成衬线字体，并补一张投稿配图」'
             }
-            setAgentRunning(true)
-            void call(() => window.pressroom.agent.start(project, '完成本期周报排版'))
-          }}
-        >
-          运行
-        </button>
-        <button
-          className="btn btn-ghost"
-          disabled={!agentRunning}
-          onClick={() => void call(() => window.pressroom.agent.pause())}
-        >
-          暂停
-        </button>
-        <button
-          className="btn btn-accent"
-          disabled={!project || humanControl}
-          onClick={() => {
-            setHumanControl(true)
-            void call(() => window.pressroom.agent.pause())
-          }}
-        >
-          人工接管
-        </button>
-        <button
-          className="btn btn-ghost"
-          disabled={!humanControl || !project}
-          onClick={() => {
-            if (!project) return
-            setHumanControl(false)
-            setAgentRunning(true)
-            void call(() => window.pressroom.agent.resume(project))
-          }}
-        >
-          继续
-        </button>
-        <button
-          className="btn btn-ghost"
-          disabled={!agentRunning}
-          onClick={() => {
-            setAgentRunning(false)
-            void call(() => window.pressroom.agent.stop())
-          }}
-        >
-          停止
-        </button>
-        <button className="btn btn-ghost" disabled={!project} onClick={undoAction}>
-          撤销 Agent 修改
-        </button>
-      </div>
+            disabled={!project || agentRunning || humanControl}
+            onChange={(event) => setInstruction(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                send()
+              }
+            }}
+          />
 
-      <div className="field" style={{ marginTop: 8 }}>
-        <label>模型 Key</label>
-        <span style={{ flex: 1, color: 'var(--text-3)' }}>{hasApiKey ? '已配置' : '未配置'}</span>
-        <button className="btn btn-ghost" onClick={() => setSettingsOpen(true)}>
-          在设置中配置
-        </button>
-      </div>
-      <div className="empty" style={{ padding: 0 }}>
-        {hasApiKey ? 'API Key 存于系统凭据管理器' : '未配置 API Key，Agent 无法运行'}
+          <div className="agent-controls">
+            <button
+              className="btn btn-primary"
+              disabled={!project || humanControl || agentRunning}
+              onClick={send}
+              title="Ctrl+Enter 发送"
+            >
+              {instruction.trim().length > 0 ? '发送指令' : '运行'}
+            </button>
+            <button
+              className="btn btn-ghost"
+              disabled={!agentRunning}
+              onClick={() => void call(() => window.pressroom.agent.pause())}
+            >
+              暂停
+            </button>
+            <button
+              className="btn btn-accent"
+              disabled={!project || humanControl}
+              onClick={() => {
+                setHumanControl(true)
+                void call(() => window.pressroom.agent.pause())
+              }}
+            >
+              人工接管
+            </button>
+            <button
+              className="btn btn-ghost"
+              disabled={!humanControl || !project}
+              onClick={() => {
+                if (!project) return
+                setHumanControl(false)
+                setAgentRunning(true)
+                void call(() => window.pressroom.agent.resume(project))
+              }}
+            >
+              继续
+            </button>
+            <button
+              className="btn btn-ghost"
+              disabled={!agentRunning}
+              onClick={() => {
+                setAgentRunning(false)
+                void call(() => window.pressroom.agent.stop())
+              }}
+            >
+              停止
+            </button>
+            <button className="btn btn-ghost" disabled={!project} onClick={undoAction}>
+              撤销 Agent 修改
+            </button>
+          </div>
+
+          <div className="field">
+            <label>模型 Key</label>
+            <span style={{ flex: 1, color: 'var(--text-3)' }}>
+              {hasApiKey ? '已配置' : '未配置'}
+            </span>
+            <button className="btn btn-ghost" onClick={() => setSettingsOpen(true)}>
+              在设置中配置
+            </button>
+          </div>
+        </div>
       </div>
     </Panel>
   )
