@@ -85,6 +85,8 @@ export const elementStyleSchema = z.object({
   fontWeight: z.number().optional(),
   lineHeight: z.preprocess(positiveOrDrop, z.number().positive().optional()),
   letterSpacing: z.number().optional(),
+  textStrokeColor: z.string().optional(),
+  textStrokeWidth: z.number().min(0).max(10).optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
   color: z.string().optional(),
   backgroundColor: z.string().optional(),
@@ -92,7 +94,8 @@ export const elementStyleSchema = z.object({
   borderWidth: z.number().min(0).optional(),
   borderRadius: z.number().min(0).optional(),
   opacity: z.number().min(0).max(1).optional(),
-  objectFit: z.enum(['cover', 'contain', 'fill']).optional()
+  objectFit: z.enum(['cover', 'contain', 'fill']).optional(),
+  imageScale: z.number().min(10).max(500).optional()
 })
 
 export const elementSchema = z.object({

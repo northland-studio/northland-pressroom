@@ -2,6 +2,7 @@ import { Copy, Minus, Settings, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { PANELS, WORKSPACES, type PanelId, type WorkspaceId } from '../lib/workspace'
 import { useWorkbench } from '../store/workbench'
+import RecentFilesDialog from './RecentFilesDialog'
 
 interface MenuItem {
   label?: string
@@ -57,6 +58,7 @@ export default function TitleBar(): JSX.Element {
 
   const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [maximized, setMaximized] = useState(false)
+  const [recentOpen, setRecentOpen] = useState(false)
   const barRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -110,6 +112,13 @@ export default function TitleBar(): JSX.Element {
           shortcut: 'Ctrl+S',
           disabled: !project,
           action: call(() => saveProject())
+        },
+        {
+          label: '近期打开…',
+          action: () => {
+            setRecentOpen(true)
+            setOpenMenu(null)
+          }
         },
         { separator: true },
         {
@@ -362,6 +371,8 @@ export default function TitleBar(): JSX.Element {
           <X size={14} />
         </button>
       </div>
+
+      {recentOpen && <RecentFilesDialog onClose={() => setRecentOpen(false)} />}
     </header>
   )
 }

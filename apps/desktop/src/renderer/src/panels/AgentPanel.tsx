@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AgentTimelineEvent } from '../../../shared/ipc'
 import Panel from '../components/Panel'
 import { useWorkbench } from '../store/workbench'
 
@@ -8,10 +9,24 @@ interface PendingApproval {
   detail?: string
 }
 
+/** 气泡视图里用户发送过的消息；eventCount 记录发送时已有的事件数，用于正确插入位置 */
+interface ChatUserMessage {
+  id: string
+  text: string
+  eventCount: number
+  attachments: string[]
+}
+
+type ChatBlock =
+  | { kind: 'user'; id: string; message: ChatUserMessage }
+  | { kind: 'tool-group'; id: string; events: AgentTimelineEvent[] }
+  | { kind: 'message'; id: string; event: AgentTimelineEvent }
+
 const DEFAULT_GOAL = '完成本期周报排版'
 
 export default function AgentPanel(): JSX.Element {
   const project = useWorkbench((s) => s.project)
+  const filePath = useWorkbench((s) => s.filePath)
   const events = useWorkbench((s) => s.agentEvents)
   const debugMode = useWorkbench((s) => s.debugMode)
   const humanControl = useWorkbench((s) => s.humanControl)
@@ -25,12 +40,24 @@ export default function AgentPanel(): JSX.Element {
   const undoAction = useWorkbench((s) => s.undoAction)
   const loadProviderConfig = useWorkbench((s) => s.loadProviderConfig)
   const setSettingsOpen = useWorkbench((s) => s.setSettingsOpen)
+  const attachments = useWorkbench((s) => s.conversationAttachments)
+  const removeAttachment = useWorkbench((s) => s.removeAttachment)
+  const clearAttachments = useWorkbench((s) => s.clearAttachments)
   const [resolved, setResolved] = useState<string[]>([])
   const [instruction, setInstruction] = useState('')
+  const [view, setView] = useState<'chat' | 'timeline'>('chat')
+  const [userMessages, setUserMessages] = useState<ChatUserMessage[]>([])
+  const streamRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     void loadProviderConfig()
   }, [loadProviderConfig])
+
+  // 切换项目时清空本地对话记录（时间线已由 store 重置）
+  useEffect(() => {
+    setUserMessages([])
+    setResolved([])
+  }, [filePath])
 
   useEffect(() => {
     return window.pressroom.agent.onEvent(pushAgentEvent)
@@ -53,6 +80,20 @@ export default function AgentPanel(): JSX.Element {
     }
   }, [events, setAgentRunning])
 
+  // 主进程回写的 project.agentState 是权威状态：等待审批时暂停 / 停止没有时间线事件，
+  // 只能靠它解除「运行中」，否则界面会卡住
+  useEffect(() => {
+    const status = project?.agentState?.status
+    if (!status) return
+    const finished =
+      status === 'idle' ||
+      status === 'completed' ||
+      status === 'failed' ||
+      status === 'cancelled' ||
+      status === 'paused'
+    setAgentRunning(!finished)
+  }, [project?.agentState?.status, setAgentRunning])
+
   // 重启后把本地状态库里仍挂起的运行与待审批项挂回时间线（每次挂载只做一次）
   // 运行中不恢复：同一次运行被两处 resume 会写坏状态库
   const restoredRef = useRef(false)
@@ -68,8 +109,7 @@ export default function AgentPanel(): JSX.Element {
     for (const event of events) {
       if (event.kind !== 'approval') continue
       const raw = event.raw as
-        | { id?: string; approved?: boolean; pending?: boolean; toolName?: string }
-        | undefined
+        { id?: string; approved?: boolean; pending?: boolean; toolName?: string } | undefined
       const id = raw?.id
       if (!id) continue
       if (raw?.approved !== undefined) {
@@ -97,12 +137,82 @@ export default function AgentPanel(): JSX.Element {
     }
   }
 
-  const start = (goal: string): void => {
+  /** 把时间线事件折叠成「用户消息 / 操作卡片 / Agent 气泡」 */
+  const blocks = useMemo<ChatBlock[]>(() => {
+    const result: ChatBlock[] = []
+    let toolBuffer: AgentTimelineEvent[] = []
+    const flushTools = (): void => {
+      const first = toolBuffer[0]
+      if (!first) return
+      result.push({ kind: 'tool-group', id: first.id, events: toolBuffer })
+      toolBuffer = []
+    }
+
+    events.forEach((event, index) => {
+      for (const message of userMessages) {
+        if (message.eventCount !== index) continue
+        flushTools()
+        result.push({ kind: 'user', id: message.id, message })
+      }
+
+      if (event.kind === 'tool') {
+        toolBuffer.push(event)
+        return
+      }
+      flushTools()
+
+      // 运行状态行在气泡模式下由结束总结代替，不再逐条刷屏
+      if (event.kind === 'state' && event.title.startsWith('Agent 状态：')) return
+      // 审批按钮固定在底部控制台，聊天流里不重复渲染
+      if (event.kind === 'approval') return
+      result.push({ kind: 'message', id: event.id, event })
+    })
+    flushTools()
+
+    for (const message of userMessages) {
+      if (message.eventCount < events.length) continue
+      result.push({ kind: 'user', id: message.id, message })
+    }
+    return result
+  }, [events, userMessages])
+
+  // 新消息进来时自动滚到底部
+  useEffect(() => {
+    const element = streamRef.current
+    if (element) element.scrollTop = element.scrollHeight
+  }, [blocks.length, view])
+
+  /** 把引用的元素 / 选区拼成结构化上下文，附在指令后面 */
+  const buildGoal = (text: string): string => {
+    if (attachments.length === 0) return text
+    const refs = attachments
+      .map(
+        (item) =>
+          `[引用${item.kind === 'element' ? '元素' : '选区'}] 页「${item.pageName}」${
+            item.label
+          }：${JSON.stringify(item.summary)}`
+      )
+      .join('\n')
+    return `${text}\n\n${refs}`
+  }
+
+  const start = (goalText: string): void => {
     if (!project) return
     if (!hasApiKey) {
       showToast('请先配置 DeepSeek API Key')
       return
     }
+    const goal = buildGoal(goalText)
+    setUserMessages((prev) => [
+      ...prev,
+      {
+        id: `msg-${Date.now()}-${prev.length}`,
+        text: goalText,
+        eventCount: useWorkbench.getState().agentEvents.length,
+        attachments: attachments.map((item) => item.label)
+      }
+    ])
+    clearAttachments()
     setAgentRunning(true)
     void call(() => window.pressroom.agent.start(project, goal))
   }
@@ -120,52 +230,161 @@ export default function AgentPanel(): JSX.Element {
   return (
     <Panel
       id="agent"
-      title="Agent 时间线"
+      title="Agent"
       fill
       actions={
-        <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontWeight: 400 }}>
-          <input
-            type="checkbox"
-            checked={debugMode}
-            onChange={(event) => setDebugMode(event.target.checked)}
-          />
-          调试
-        </label>
+        <div className="agent-view-switch">
+          <button
+            className={view === 'chat' ? 'active' : ''}
+            onClick={() => setView('chat')}
+            title="对话气泡"
+          >
+            对话
+          </button>
+          <button
+            className={view === 'timeline' ? 'active' : ''}
+            onClick={() => setView('timeline')}
+            title="完整时间线（排错用）"
+          >
+            详情
+          </button>
+          <label style={{ display: 'flex', gap: 4, alignItems: 'center', fontWeight: 400 }}>
+            <input
+              type="checkbox"
+              checked={debugMode}
+              onChange={(event) => setDebugMode(event.target.checked)}
+            />
+            调试
+          </label>
+        </div>
       }
     >
       <div className="agent-panel">
-        <div className="agent-timeline">
-          {events.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
-          {events.map((event) => {
-            const fold = (event.raw as { fold?: boolean } | undefined)?.fold === true
-            return (
-              <div key={event.id} className="timeline-item" data-status={event.status ?? 'pending'}>
-                <span className="dot" />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  {fold ? (
-                    // 模型思考 / 输出：全模式可见，默认收起，点击展开
-                    <details className="timeline-fold">
-                      <summary>{event.title}</summary>
-                      <div className="detail">{event.detail}</div>
+        {view === 'chat' ? (
+          <div className="chat-stream" ref={streamRef}>
+            {blocks.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
+            {blocks.map((block) => {
+              if (block.kind === 'user') {
+                return (
+                  <div key={block.id} className="chat-msg user">
+                    <div className="chat-meta">你</div>
+                    <div className="chat-bubble">
+                      {block.message.text}
+                      {block.message.attachments.length > 0 && (
+                        <div className="chat-attachment-tags">
+                          {block.message.attachments.map((label, index) => (
+                            <span key={`${block.id}-${index}`} className="chat-tag">
+                              {label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+
+              if (block.kind === 'tool-group') {
+                return (
+                  <div key={block.id} className="chat-msg agent">
+                    <div className="chat-meta">Agent</div>
+                    <details className="chat-tool-card">
+                      <summary>执行了 {block.events.length} 个操作</summary>
+                      {block.events.map((event) => (
+                        <div key={event.id} className="chat-tool-line">
+                          <span>{event.title}</span>
+                          {event.detail && <div className="detail">{event.detail}</div>}
+                        </div>
+                      ))}
+                    </details>
+                  </div>
+                )
+              }
+
+              const raw = block.event.raw as
+                { fold?: boolean; foldKind?: string; summary?: boolean } | undefined
+              const isReasoning = raw?.fold === true && raw?.foldKind === 'reasoning'
+              const isSummary = raw?.summary === true
+              const isError = block.event.kind === 'error'
+              return (
+                <div
+                  key={block.id}
+                  className={`chat-msg agent ${isError ? 'error' : ''} ${isSummary ? 'summary' : ''}`}
+                >
+                  <div className="chat-meta">Agent</div>
+                  {isReasoning ? (
+                    // 思考过程默认展开，可手动收回
+                    <details className="chat-think" open>
+                      <summary>思考过程</summary>
+                      <div className="detail">{block.event.detail}</div>
                     </details>
                   ) : (
-                    <>
-                      <div className="title">{event.title}</div>
-                      {event.detail && <div className="detail">{event.detail}</div>}
-                    </>
-                  )}
-                  {debugMode && event.raw !== undefined && (
-                    <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
+                    <div className="chat-bubble">
+                      {block.event.title}
+                      {block.event.detail && (
+                        <div className="chat-detail">{block.event.detail}</div>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="agent-timeline" ref={streamRef}>
+            {events.length === 0 && <div className="empty">Agent 尚未开始工作。</div>}
+            {events.map((event) => {
+              const fold = (event.raw as { fold?: boolean } | undefined)?.fold === true
+              return (
+                <div
+                  key={event.id}
+                  className="timeline-item"
+                  data-status={event.status ?? 'pending'}
+                >
+                  <span className="dot" />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    {fold ? (
+                      // 模型思考 / 输出：全模式可见，默认展开，可手动收回
+                      <details className="timeline-fold" open>
+                        <summary>{event.title}</summary>
+                        <div className="detail">{event.detail}</div>
+                      </details>
+                    ) : (
+                      <>
+                        <div className="title">{event.title}</div>
+                        {event.detail && <div className="detail">{event.detail}</div>}
+                      </>
+                    )}
+                    {debugMode && event.raw !== undefined && (
+                      <div className="detail">{JSON.stringify(event.raw, null, 2)}</div>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
 
         {/* 底部固定控制台：待确认、指令输入与运行控制始终可见，不会被时间线挤出可视区 */}
         <div className="agent-console">
           {humanControl && <div className="human-control">人工接管中</div>}
+
+          {attachments.length > 0 && (
+            <div className="chat-attachment-bar">
+              <span className="chat-attachment-label">引用：</span>
+              {attachments.map((item) => (
+                <span key={item.id} className="chat-tag">
+                  {item.label}
+                  <button title="移除" onClick={() => removeAttachment(item.id)}>
+                    ×
+                  </button>
+                </span>
+              ))}
+              <button className="btn btn-ghost" onClick={clearAttachments}>
+                清空
+              </button>
+            </div>
+          )}
 
           {pending.map((approval) => (
             <div key={approval.id} className="timeline-item approval" data-status="running">

@@ -57,12 +57,41 @@ export default function AssetsPanel(): JSX.Element {
             项目素材（{assets.length}）
           </div>
           {assets.map((asset) => (
-            <div key={asset.id} className="list-row">
-              <span>{asset.name}</span>
-              <span className="meta">
-                {asset.width && asset.height ? `${asset.width}×${asset.height}` : asset.type}
-              </span>
-            </div>
+            <details key={asset.id} className="asset-item">
+              <summary className="list-row">
+                <span>{asset.name}</span>
+                <span className="meta">
+                  {asset.width && asset.height ? `${asset.width}×${asset.height}` : asset.type}
+                </span>
+              </summary>
+              <div className="asset-detail">
+                {asset.type === 'image' && asset.uri && (
+                  <img src={asset.uri} alt={asset.name} referrerPolicy="no-referrer" />
+                )}
+                <div className="asset-meta">
+                  <div>类型：{asset.type}</div>
+                  {asset.mimeType && <div>格式：{asset.mimeType}</div>}
+                  {asset.width && asset.height && (
+                    <div>
+                      尺寸：{asset.width} × {asset.height} px
+                    </div>
+                  )}
+                  {asset.size !== undefined && <div>大小：{(asset.size / 1024).toFixed(1)} KB</div>}
+                  {asset.sourceRef && <div>来源：{asset.sourceRef}</div>}
+                  {asset.uri && (
+                    <div className="asset-uri" title={asset.uri}>
+                      {asset.uri.startsWith('data:') ? '内联 Base64 图片' : asset.uri}
+                    </div>
+                  )}
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void navigator.clipboard.writeText(asset.uri)}
+                  >
+                    复制 URI
+                  </button>
+                </div>
+              </div>
+            </details>
           ))}
         </>
       )}

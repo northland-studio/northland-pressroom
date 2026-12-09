@@ -150,19 +150,26 @@ Layout State → Programmatic Check → Render PNG → Vision Model → Visual F
 - 导出：PNG（预览/分享）、PDF（正式出版/打印）、`.xpress`（可继续编辑）。
 - 核心模板建立 Golden Render 做视觉回归，避免布局引擎改动导致历史模板变形。
 
-## 十一、HITL 与恢复
+## 十一、资源存储与日志
+
+- **项目文件纯自包含**：保存 `.xpress` 时把所有本地图片（底图、图片元素、素材）读取并转成 `data:<mime>;base64,...` 内联，不再依赖 `.assets` 目录；加载时仍兼容旧项目的相对路径与 `file://`。
+- **Skill 与字体统一放在 userData**：`skills/` 与 `fonts/` 允许用户拖拽 / 从资源管理器导入；安装目录下的 `resources/skills`、`resources/fonts` 作为只读补充源合并展示。字体导入后用 `FontFace` + `file://` 动态注册，系统字体优先走 `queryLocalFonts`，回退到主进程扫描并映射中文族名（宋体 / 仿宋 / 黑体 / 楷体等）。
+- **日志**：主进程 `logger.ts` 按天写入 `userData/logs/app-YYYY-MM-DD.log`（单文件 5MB 轮转，保留 14 天），渲染层通过 `logs:write` IPC 转发未捕获异常；设置页「界面」可一键打开日志目录。
+- **近期文件**：最多 10 条存于 `settings.json` 的 `recentFiles`，不写入项目文件。
+
+## 十二、HITL 与恢复
 
 - 控制栏：Run / Pause / Resume / Stop / Take Over / Continue / Undo Agent Changes。
 - Take Over 状态必须显式显示 `HUMAN CONTROL`，Agent 不得偷改画布。
 - 项目写入采用原子保存；崩溃后重新打开可恢复 Last Project State / Last Agent Run / Last Check / Last Manual Intervention。
 - 版本至少保留 Initial / Agent Revision / Human Revision / Final，可查看差异。
 
-## 十二、离线能力
+## 十三、离线能力
 
 - 离线可用：打开项目、浏览、修改画布、移动元素、改文字、管理图片、保存、基础导出。
 - 在线才可用：Agent、模型、RAG、投稿、站点、发布。在线能力不可用时不得破坏本地编辑。
 
-## 十三、工程治理
+## 十四、工程治理
 
 - 仓库：`northland-studio/northland-pressroom`；GitHub 操作使用 `gh` CLI。
 - 分支：`main`（普适版）、`xuanjian-version`（玄剑版）、`feature/*`、`fix/*`、`refactor/*`；不引入不必要的 Git Flow。
@@ -172,7 +179,7 @@ Layout State → Programmatic Check → Render PNG → Vision Model → Visual F
 - 禁止：API Key / OAuth Secret 入库、用户数据进 CI artifact、生产数据库进仓库。
 - 高风险操作（删仓库、删生产分支、改关键权限、删 Release、force push main、生产发布/下架、删项目）必须人工确认。
 
-## 十四、实施顺序
+## 十五、实施顺序
 
 Phase 1 Repository + CI → 2 Electron Shell → 3 Publication Schema → 4 Canvas + Layout Engine → 5 Project Save/Load → 6 Agent Runtime → 7 Agent Tools → 8 站点集成 → 9 Submission + RAG → 10 Render Engine → 11 Programmatic Check → 12 Vision Check → 13 HITL → 14 Export → 15 Publication API → 16 Release Pipeline。
 

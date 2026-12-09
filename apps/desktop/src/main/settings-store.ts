@@ -25,7 +25,8 @@ export async function setSettings(patch: Partial<AppSettings>): Promise<AppSetti
   const next = mergeSettings({
     model: { ...current.model, ...patch.model },
     agent: { ...current.agent, ...patch.agent },
-    ui: { ...current.ui, ...patch.ui }
+    ui: { ...current.ui, ...patch.ui },
+    recentFiles: patch.recentFiles ?? current.recentFiles
   })
   await writeFile(settingsPath(), JSON.stringify(next, null, 2), 'utf8')
   return next

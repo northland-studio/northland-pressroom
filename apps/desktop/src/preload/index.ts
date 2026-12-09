@@ -81,10 +81,22 @@ const api: PressroomApi = {
     }
   },
   fonts: {
-    list: () => ipcRenderer.invoke(IPC.fontsList)
+    list: () => ipcRenderer.invoke(IPC.fontsList),
+    import: () => ipcRenderer.invoke(IPC.fontsImport),
+    listCustom: () => ipcRenderer.invoke(IPC.fontsListCustom),
+    openDir: () => ipcRenderer.invoke(IPC.fontsOpenDir)
   },
   skills: {
-    list: () => ipcRenderer.invoke(IPC.skillsList)
+    list: () => ipcRenderer.invoke(IPC.skillsList),
+    import: (paths) => ipcRenderer.invoke(IPC.skillsImport, paths),
+    delete: (id) => ipcRenderer.invoke(IPC.skillsDelete, id),
+    openDir: () => ipcRenderer.invoke(IPC.skillsOpenDir)
+  },
+  logs: {
+    write: (level, module, message, meta) =>
+      ipcRenderer.invoke(IPC.logsWrite, level, module, message, meta),
+    path: () => ipcRenderer.invoke(IPC.logsPath),
+    openDir: () => ipcRenderer.invoke(IPC.logsOpenDir)
   },
   files: {
     pathForFile: (file) => webUtils.getPathForFile(file)

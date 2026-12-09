@@ -24,6 +24,8 @@ export interface AppSettings {
   ui: {
     theme: 'dark' | 'light'
   }
+  /** 最近打开的项目文件（最多 10 条，仅本机） */
+  recentFiles: string[]
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -45,7 +47,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   ui: {
     theme: 'dark'
-  }
+  },
+  recentFiles: []
 }
 
 function number(value: unknown, fallback: number, min: number, max: number): number {
@@ -69,6 +72,19 @@ function skillIds(value: unknown, fallback: string[]): string[] {
     )
   ]
   return ids.length > 0 ? ids : fallback
+}
+
+/** 近期文件：去重、只留字符串、最多 10 条 */
+function recentFiles(value: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(value)) return fallback
+  const paths = [
+    ...new Set(
+      value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    )
+  ]
+  return paths.slice(0, 10)
 }
 
 /** 与默认值深度合并并做基本校验，非法值一律回退到默认 */
@@ -116,6 +132,7 @@ export function mergeSettings(partial: unknown): AppSettings {
     },
     ui: {
       theme: theme === 'light' || theme === 'dark' ? theme : DEFAULT_SETTINGS.ui.theme
-    }
+    },
+    recentFiles: recentFiles(input['recentFiles'], DEFAULT_SETTINGS.recentFiles)
   }
 }

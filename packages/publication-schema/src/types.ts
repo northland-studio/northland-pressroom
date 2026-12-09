@@ -75,6 +75,9 @@ export interface ElementStyle {
   fontWeight?: number
   lineHeight?: number
   letterSpacing?: number
+  /** 文字描边颜色与宽度（-webkit-text-stroke） */
+  textStrokeColor?: string
+  textStrokeWidth?: number
   textAlign?: 'left' | 'center' | 'right' | 'justify'
   color?: string
   backgroundColor?: string

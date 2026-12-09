@@ -54,6 +54,21 @@ interface Box {
   height: number
 }
 
+/** 添加到对话的界面元素 / 选区引用，随用户消息一起发给 Agent */
+export interface ConversationAttachment {
+  id: string
+  kind: 'element' | 'region'
+  pageId: string
+  pageName: string
+  targetId: string
+  label: string
+  summary: Record<string, unknown>
+}
+
+/** 画布剪贴板：复制 / 剪切后暂存一个元素或选区 */
+export type CanvasClipboard =
+  { kind: 'element'; element: PublicationElement } | { kind: 'region'; region: PublicationRegion }
+
 /** 当前活动页：activePageId 失效时回落到第一页 */
 export function activePageOf(
   project: PublicationProject | null,
@@ -90,6 +105,10 @@ interface WorkbenchState {
   tool: Tool
   zoom: number
   layout: LayoutState
+  /** 添加到对话的元素 / 选区引用 */
+  conversationAttachments: ConversationAttachment[]
+  /** 画布剪贴板 */
+  canvasClipboard: CanvasClipboard | null
 
   setTheme: (theme: Theme) => void
   toggleTheme: () => void
@@ -114,7 +133,11 @@ interface WorkbenchState {
   clearApiKey: () => Promise<void>
   loadSettings: () => Promise<void>
   loadSkills: () => Promise<void>
+  importSkills: (paths: string[] | null) => Promise<void>
+  deleteSkill: (id: string) => Promise<void>
+  openSkillsDir: () => Promise<void>
   saveSettings: (patch: Partial<AppSettings>) => Promise<void>
+  setRecentFiles: (files: string[]) => Promise<void>
   resetSettings: () => Promise<void>
   setSettingsOpen: (open: boolean) => void
   setAgentRunning: (running: boolean) => void
@@ -153,6 +176,7 @@ interface WorkbenchState {
   createRegion: (box: Box) => void
   setRegionType: (regionId: string, type: RegionType) => void
   toggleRegionLock: (regionId: string) => void
+  updateRegionGeometry: (regionId: string, patch: Partial<Box>) => void
   deleteSelectedRegion: () => void
   addTextElement: () => void
   createElementAt: (type: 'Text' | 'Image' | 'Shape' | 'Divider', box: Box) => void
@@ -164,7 +188,17 @@ interface WorkbenchState {
   moveElementTo: (elementId: string, x: number, y: number) => void
   resizeElementTo: (elementId: string, width: number, height: number) => void
   updateElementContent: (elementId: string, content: string) => void
+  updateElementStyle: (elementId: string, patch: Record<string, unknown>) => void
+  rotateElementTo: (elementId: string, rotation: number) => void
+  reorderElement: (elementId: string, mode: 'front' | 'back' | 'forward' | 'backward') => void
   deleteSelected: () => void
+  copySelection: () => void
+  cutSelection: () => void
+  pasteClipboard: () => void
+  addElementAttachment: (elementId: string) => void
+  addRegionAttachment: (regionId: string) => void
+  removeAttachment: (id: string) => void
+  clearAttachments: () => void
   undoAction: () => void
   redoAction: () => void
 }
@@ -198,6 +232,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   tool: 'select',
   zoom: 0.3,
   layout: loadLayout(),
+  conversationAttachments: [],
+  canvasClipboard: null,
   newProjectOpen: false,
 
   setTheme: (theme) => {
@@ -453,8 +489,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       selection: [],
       selectedRegionId: null,
       activePageId: opened.project.pages[0]?.id ?? null,
-      agentEvents: []
+      agentEvents: [],
+      conversationAttachments: [],
+      canvasClipboard: null
     })
+    await get().loadSettings()
   },
 
   openProjectPath: async (filePath) => {
@@ -466,8 +505,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       selection: [],
       selectedRegionId: null,
       activePageId: opened.project.pages[0]?.id ?? null,
-      agentEvents: []
+      agentEvents: [],
+      conversationAttachments: [],
+      canvasClipboard: null
     })
+    await get().loadSettings()
   },
 
   saveProject: async () => {
@@ -477,6 +519,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     if (!saved) return
     set({ filePath: saved.filePath, dirty: false })
     get().showToast('已保存')
+    await get().loadSettings()
   },
 
   setActivePage: (pageId) => {
@@ -550,6 +593,23 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     const region = page.regions.find((r) => r.id === regionId)
     if (!region) return
     get().apply(updateRegion(project, regionId, { locked: !region.locked }, 'manual', page.id))
+  },
+
+  updateRegionGeometry: (regionId, patch) => {
+    const { project, activePageId } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const next: Partial<PublicationRegion> = {}
+    if (patch.x !== undefined && Number.isFinite(patch.x)) next.x = Math.round(patch.x)
+    if (patch.y !== undefined && Number.isFinite(patch.y)) next.y = Math.round(patch.y)
+    if (patch.width !== undefined && Number.isFinite(patch.width)) {
+      next.width = Math.max(1, Math.round(patch.width))
+    }
+    if (patch.height !== undefined && Number.isFinite(patch.height)) {
+      next.height = Math.max(1, Math.round(patch.height))
+    }
+    if (Object.keys(next).length === 0) return
+    get().apply(updateRegion(project, regionId, next, 'manual', page.id))
   },
 
   deleteSelectedRegion: () => {
@@ -747,6 +807,56 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     get().apply(updateElement(project, elementId, { content }, 'manual', page.id))
   },
 
+  updateElementStyle: (elementId, patch) => {
+    const { project, activePageId } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const element = page.elements.find((item) => item.id === elementId)
+    if (!element) return
+    const style = { ...element.style }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || value === null) continue
+      ;(style as Record<string, unknown>)[key] = value
+    }
+    get().apply(updateElement(project, elementId, { style }, 'manual', page.id))
+  },
+
+  rotateElementTo: (elementId, rotation) => {
+    const { project, activePageId } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    if (!Number.isFinite(rotation)) return
+    const normalized = Math.min(180, Math.max(-180, Math.round(rotation)))
+    get().apply(updateElement(project, elementId, { rotation: normalized }, 'manual', page.id))
+  },
+
+  reorderElement: (elementId, mode) => {
+    const { project, activePageId } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const sorted = [...page.elements].sort((a, b) => a.zIndex - b.zIndex)
+    const index = sorted.findIndex((item) => item.id === elementId)
+    if (index < 0) return
+
+    let targetIndex = index
+    if (mode === 'front') targetIndex = sorted.length - 1
+    else if (mode === 'back') targetIndex = 0
+    else if (mode === 'forward') targetIndex = Math.min(sorted.length - 1, index + 1)
+    else targetIndex = Math.max(0, index - 1)
+    if (targetIndex === index) return
+
+    const reordered = [...sorted]
+    const [moved] = reordered.splice(index, 1)
+    if (!moved) return
+    reordered.splice(targetIndex, 0, moved)
+    let next = project
+    reordered.forEach((item, order) => {
+      if (item.zIndex === order + 1) return
+      next = updateElement(next, item.id, { zIndex: order + 1 }, 'manual', page.id).project
+    })
+    set({ project: next, dirty: true })
+  },
+
   deleteSelected: () => {
     const { project, selection, activePageId } = get()
     const page = activePageOf(project, activePageId)
@@ -758,6 +868,136 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     set({ project: next, dirty: true, selection: [] })
   },
 
+  copySelection: () => {
+    const { project, selection, selectedRegionId, activePageId } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const element =
+      selection.length === 1 ? page.elements.find((item) => item.id === selection[0]) : undefined
+    if (element) {
+      set({ canvasClipboard: { kind: 'element', element } })
+      return
+    }
+    const region = page.regions.find((item) => item.id === selectedRegionId)
+    if (region) set({ canvasClipboard: { kind: 'region', region } })
+  },
+
+  cutSelection: () => {
+    get().copySelection()
+    const { selection, selectedRegionId } = get()
+    if (selection.length > 0) get().deleteSelected()
+    else if (selectedRegionId) get().deleteSelectedRegion()
+  },
+
+  pasteClipboard: () => {
+    const { project, activePageId, canvasClipboard } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page || !canvasClipboard) return
+
+    if (canvasClipboard.kind === 'element') {
+      const source = canvasClipboard.element
+      const element: PublicationElement = {
+        ...source,
+        id: createId('el'),
+        x: Math.round(source.x + 12),
+        y: Math.round(source.y + 12),
+        zIndex: page.elements.length + 1,
+        sourceRef: null
+      }
+      if (get().apply(addElement(project, element, 'manual', page.id))) {
+        set({
+          selection: [element.id],
+          selectedRegionId: null,
+          canvasClipboard: { kind: 'element', element }
+        })
+      }
+      return
+    }
+
+    const source = canvasClipboard.region
+    const region: PublicationRegion = {
+      ...source,
+      id: createId('reg'),
+      name: `${source.name} 副本`,
+      x: Math.round(source.x + 12),
+      y: Math.round(source.y + 12)
+    }
+    if (get().apply(addRegion(project, region, 'manual', page.id))) {
+      set({
+        selectedRegionId: region.id,
+        selection: [],
+        canvasClipboard: { kind: 'region', region }
+      })
+    }
+  },
+
+  addElementAttachment: (elementId) => {
+    const { project, activePageId, conversationAttachments } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const element = page.elements.find((item) => item.id === elementId)
+    if (!element) return
+    if (conversationAttachments.some((item) => item.targetId === elementId)) return
+
+    const text = element.content.replace(/<[^>]*>/g, '').slice(0, 60)
+    const attachment: ConversationAttachment = {
+      id: createId('att'),
+      kind: 'element',
+      pageId: page.id,
+      pageName: page.name,
+      targetId: element.id,
+      label: `${element.type}「${text || element.id}」`,
+      summary: {
+        type: element.type,
+        x: element.x,
+        y: element.y,
+        width: element.width,
+        height: element.height,
+        rotation: element.rotation,
+        style: element.style,
+        content: element.content.slice(0, 200),
+        regionId: element.regionId
+      }
+    }
+    set({ conversationAttachments: [...conversationAttachments, attachment] })
+    get().showToast('已添加到对话')
+  },
+
+  addRegionAttachment: (regionId) => {
+    const { project, activePageId, conversationAttachments } = get()
+    const page = activePageOf(project, activePageId)
+    if (!project || !page) return
+    const region = page.regions.find((item) => item.id === regionId)
+    if (!region) return
+    if (conversationAttachments.some((item) => item.targetId === regionId)) return
+
+    const attachment: ConversationAttachment = {
+      id: createId('att'),
+      kind: 'region',
+      pageId: page.id,
+      pageName: page.name,
+      targetId: region.id,
+      label: `选区「${region.name}」`,
+      summary: {
+        type: region.type,
+        x: region.x,
+        y: region.y,
+        width: region.width,
+        height: region.height,
+        locked: region.locked
+      }
+    }
+    set({ conversationAttachments: [...conversationAttachments, attachment] })
+    get().showToast('已添加到对话')
+  },
+
+  removeAttachment: (id) =>
+    set({
+      conversationAttachments: get().conversationAttachments.filter((item) => item.id !== id)
+    }),
+
+  clearAttachments: () => set({ conversationAttachments: [] }),
+
   undoAction: () => {
     const { project } = get()
     if (!project || !canUndo(project)) return
@@ -765,10 +1005,18 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   applyAgentProject: (project) => {
-    const { activePageId } = get()
+    const { activePageId, project: current } = get()
+    // 只有版面 / 素材 / 检查变化才算「未保存」；纯 Agent 状态回流不污染 dirty
+    const contentChanged =
+      current === null ||
+      current.pages !== project.pages ||
+      current.assets !== project.assets ||
+      current.checks !== project.checks ||
+      current.metadata !== project.metadata ||
+      current.sourceRefs !== project.sourceRefs
     set({
       project,
-      dirty: true,
+      dirty: contentChanged ? true : get().dirty,
       activePageId: getPage(project, activePageId ?? undefined)?.id ?? null
     })
   },
@@ -818,6 +1066,46 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       set({ skills, skillsDir: dir })
     } catch {
       set({ skills: [], skillsDir: '' })
+    }
+  },
+
+  importSkills: async (paths) => {
+    try {
+      const result = await window.pressroom.skills.import(paths)
+      if (result.imported > 0) get().showToast(`已导入 ${result.imported} 个 Skill`)
+      if (result.failed.length > 0) {
+        get().showToast(`以下文件导入失败：${result.failed.join('、')}`)
+      }
+      await get().loadSkills()
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  deleteSkill: async (id) => {
+    try {
+      await window.pressroom.skills.delete(id)
+      await get().loadSkills()
+      get().showToast('已删除 Skill')
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  openSkillsDir: async () => {
+    try {
+      await window.pressroom.skills.openDir()
+    } catch (error) {
+      get().showToast((error as Error).message)
+    }
+  },
+
+  setRecentFiles: async (files) => {
+    try {
+      const settings = await window.pressroom.settings.set({ recentFiles: files })
+      set({ settings })
+    } catch (error) {
+      get().showToast((error as Error).message)
     }
   },
 

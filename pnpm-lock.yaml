@@ -150,6 +150,9 @@ importers:
       '@pressroom/agent-core':
         specifier: workspace:*
         version: link:../agent-core
+      '@pressroom/field-templates':
+        specifier: workspace:*
+        version: link:../field-templates
       '@pressroom/model-provider':
         specifier: workspace:*
         version: link:../model-provider

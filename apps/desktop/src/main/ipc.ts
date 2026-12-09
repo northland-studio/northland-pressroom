@@ -1,27 +1,58 @@
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { copyFile, mkdir } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { BrowserWindow, app, dialog, ipcMain, nativeImage } from 'electron'
+import { basename, dirname, join } from 'node:path'
+import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { AGENT_STATE_DIR_NAME } from '@pressroom/agent-mastra'
 import { runProgrammaticChecks } from '@pressroom/layout-engine'
 import { createEmptyProject, type PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderAllPagesPng, renderProject } from '@pressroom/render-engine'
 import type { SubmissionQuery } from '@pressroom/site-xuanjian'
-import { IPC, type ProviderConfig, type SiteSessionInfo } from '../shared/ipc'
+import {
+  IPC,
+  type CustomFontFile,
+  type LogLevel,
+  type ProviderConfig,
+  type SiteSessionInfo,
+  type SkillImportResult
+} from '../shared/ipc'
 import type { AppSettings } from '../shared/settings'
 import { AgentHost } from './agent-host'
 import { inlineLocalImages } from './asset-inline'
-import { scanSystemFonts } from './font-list'
+import { fontsDir, importFontFiles, listCustomFonts, scanSystemFonts } from './font-list'
 import { importImageFromPath, pickAndImportImages, saveClipboardImage } from './image-insert'
+import { createLogger, currentLogPath, logsDirectory } from './logger'
 import { loadProjectFile, saveProjectFile } from './project-store'
-import { listSkills, skillsDir } from './skills-store'
+import {
+  deleteSkill,
+  ensureSkillsDir,
+  importSkillFiles,
+  listSkills,
+  skillsDir
+} from './skills-store'
 import { clearModelApiKey, getOAuthTokens, hasModelApiKey, setModelApiKey } from './secure-store'
 import { getSettings, resetSettings, setSettings } from './settings-store'
 import { SiteSession } from './site-session'
 
 const PROVIDER_ID = 'deepseek'
+const log = createLogger('ipc')
+
+/** 统一包裹 IPC handler：记录耗时与异常，避免错误只留在渲染层 */
+function handle<TArgs extends unknown[], TResult>(
+  channel: string,
+  listener: (event: Electron.IpcMainInvokeEvent, ...args: TArgs) => TResult | Promise<TResult>
+): void {
+  ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+    const started = Date.now()
+    try {
+      const result = await listener(event, ...(args as TArgs))
+      log.debug('IPC 完成', { channel, ms: Date.now() - started })
+      return result
+    } catch (error) {
+      log.error('IPC 失败', { channel, ms: Date.now() - started, error })
+      throw error
+    }
+  })
+}
 
 function emitToRenderer(channel: string, payload: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -29,8 +60,22 @@ function emitToRenderer(channel: string, payload: unknown): void {
   }
 }
 
+/** 记录最近打开的文件（最多 10 条） */
+async function rememberRecent(filePath: string): Promise<void> {
+  try {
+    const current = await getSettings()
+    const recentFiles = [
+      filePath,
+      ...current.recentFiles.filter((item) => item !== filePath)
+    ].slice(0, 10)
+    await setSettings({ recentFiles })
+  } catch (error) {
+    log.warn('写入近期文件失败', { filePath, error })
+  }
+}
+
 export function registerIpcHandlers(): void {
-  ipcMain.handle(
+  handle(
     IPC.projectCreate,
     async (
       _event,
@@ -49,11 +94,12 @@ export function registerIpcHandlers(): void {
       })
       if (result.canceled || !result.filePath) return null
       await saveProjectFile(project, result.filePath)
+      await rememberRecent(result.filePath)
       return { filePath: result.filePath, project }
     }
   )
 
-  ipcMain.handle(IPC.projectImportBackground, async (_event, filePath: string | null) => {
+  handle(IPC.projectImportBackground, async (_event, filePath: string | null) => {
     if (!filePath) throw new Error('请先保存项目，再导入底图')
     const picked = await dialog.showOpenDialog({
       title: '选择报纸底图',
@@ -62,31 +108,24 @@ export function registerIpcHandlers(): void {
     })
     if (picked.canceled || !picked.filePaths[0]) return null
 
-    const source = picked.filePaths[0]
-    const ext = extname(source).toLowerCase() || '.png'
-    const dir = dirname(filePath)
-    const assetsDir = join(dir, `${basename(filePath, extname(filePath))}.assets`)
-    await mkdir(assetsDir, { recursive: true })
-
-    const target = join(assetsDir, `background-${Date.now()}${ext}`)
-    await copyFile(source, target)
-
-    const size = nativeImage.createFromPath(target).getSize()
+    // 项目文件纯自包含：底图直接转 data URL，不再复制进 .assets
+    const imported = await importImageFromPath(picked.filePaths[0], filePath)
+    const size = nativeImage.createFromPath(picked.filePaths[0]).getSize()
     if (size.width === 0 || size.height === 0) throw new Error('无法读取底图尺寸，请换一张图片')
 
     return {
-      uri: pathToFileURL(target).href,
+      uri: imported.uri,
       width: size.width,
       height: size.height,
-      name: basename(source)
+      name: imported.name
     }
   })
 
-  ipcMain.handle(IPC.projectInsertImages, async (_event, filePath: string | null) =>
+  handle(IPC.projectInsertImages, async (_event, filePath: string | null) =>
     pickAndImportImages(filePath)
   )
 
-  ipcMain.handle(
+  handle(
     IPC.projectImportImagePaths,
     async (_event, filePath: string | null, sources: string[]) => {
       if (!filePath) throw new Error('请先保存项目，再插入图片')
@@ -98,44 +137,113 @@ export function registerIpcHandlers(): void {
     }
   )
 
-  ipcMain.handle(IPC.projectPasteImage, async (_event, filePath: string | null) =>
+  handle(IPC.projectPasteImage, async (_event, filePath: string | null) =>
     saveClipboardImage(filePath)
   )
 
-  ipcMain.handle(IPC.fontsList, async () => scanSystemFonts())
+  handle(IPC.fontsList, async () => scanSystemFonts())
 
-  ipcMain.handle(IPC.skillsList, async () => ({ skills: await listSkills(), dir: skillsDir() }))
+  handle(IPC.fontsImport, async (): Promise<SkillImportResult> => {
+    const picked = await dialog.showOpenDialog({
+      title: '导入字体',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '字体', extensions: ['ttf', 'otf', 'ttc', 'otc', 'woff', 'woff2'] }]
+    })
+    if (picked.canceled || picked.filePaths.length === 0) return { imported: 0, failed: [] }
+    const result = await importFontFiles(picked.filePaths)
+    log.info('导入字体', result)
+    return result
+  })
 
-  ipcMain.handle(IPC.projectOpen, async () => {
+  handle(IPC.fontsListCustom, async (): Promise<CustomFontFile[]> => listCustomFonts())
+
+  handle(IPC.fontsOpenDir, async () => {
+    const result = await shell.openPath(fontsDir())
+    if (result) throw new Error(result)
+  })
+
+  handle(IPC.skillsList, async () => ({ skills: await listSkills(), dir: skillsDir() }))
+
+  handle(IPC.skillsImport, async (_event, paths: string[] | null): Promise<SkillImportResult> => {
+    let sources = paths
+    if (!sources || sources.length === 0) {
+      const picked = await dialog.showOpenDialog({
+        title: '导入排版 Skill',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Markdown', extensions: ['md'] }]
+      })
+      if (picked.canceled) return { imported: 0, failed: [] }
+      sources = picked.filePaths
+    }
+    ensureSkillsDir()
+    const result = await importSkillFiles(sources)
+    log.info('导入 skill', result)
+    return result
+  })
+
+  handle(IPC.skillsDelete, async (_event, id: string) => {
+    await deleteSkill(id)
+    log.info('删除 skill', { id })
+  })
+
+  handle(IPC.skillsOpenDir, async () => {
+    ensureSkillsDir()
+    const result = await shell.openPath(skillsDir())
+    if (result) throw new Error(result)
+  })
+
+  handle(
+    IPC.logsWrite,
+    async (_event, level: LogLevel, module: string, message: string, meta?: unknown) => {
+      const safeLevel: LogLevel =
+        level === 'debug' || level === 'info' || level === 'warn' || level === 'error'
+          ? level
+          : 'info'
+      createLogger(module || 'renderer')[safeLevel](message, meta)
+    }
+  )
+
+  handle(IPC.logsPath, async () => currentLogPath())
+
+  handle(IPC.logsOpenDir, async () => {
+    const result = await shell.openPath(logsDirectory())
+    if (result) throw new Error(result)
+  })
+
+  handle(IPC.projectOpen, async () => {
     const result = await dialog.showOpenDialog({
       title: '打开项目',
       properties: ['openFile'],
       filters: [{ name: 'Pressroom Project', extensions: ['xpress'] }]
     })
     if (result.canceled || !result.filePaths[0]) return null
-    return loadProjectFile(result.filePaths[0])
+    const loaded = await loadProjectFile(result.filePaths[0])
+    await rememberRecent(result.filePaths[0])
+    return loaded
   })
 
-  ipcMain.handle(IPC.projectOpenPath, async (_event, filePath: string) => loadProjectFile(filePath))
+  handle(IPC.projectOpenPath, async (_event, filePath: string) => {
+    const loaded = await loadProjectFile(filePath)
+    await rememberRecent(filePath)
+    return loaded
+  })
 
-  ipcMain.handle(
-    IPC.projectSave,
-    async (_event, project: PublicationProject, filePath?: string) => {
-      let target = filePath
-      if (!target) {
-        const result = await dialog.showSaveDialog({
-          title: '保存项目',
-          filters: [{ name: 'Pressroom Project', extensions: ['xpress'] }]
-        })
-        if (result.canceled || !result.filePath) return null
-        target = result.filePath
-      }
-      await saveProjectFile(project, target)
-      return { filePath: target, project }
+  handle(IPC.projectSave, async (_event, project: PublicationProject, filePath?: string) => {
+    let target = filePath
+    if (!target) {
+      const result = await dialog.showSaveDialog({
+        title: '保存项目',
+        filters: [{ name: 'Pressroom Project', extensions: ['xpress'] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      target = result.filePath
     }
-  )
+    await saveProjectFile(project, target)
+    await rememberRecent(target)
+    return { filePath: target, project }
+  })
 
-  ipcMain.handle(IPC.settingsGetProvider, async (): Promise<ProviderConfig> => {
+  handle(IPC.settingsGetProvider, async (): Promise<ProviderConfig> => {
     const settings = await getSettings()
     return {
       provider: PROVIDER_ID,
@@ -145,44 +253,42 @@ export function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle(IPC.settingsSetApiKey, async (_event, apiKey: string) => {
+  handle(IPC.settingsSetApiKey, async (_event, apiKey: string) => {
     if (typeof apiKey !== 'string' || apiKey.trim().length === 0) {
       throw new Error('API Key 不能为空')
     }
     await setModelApiKey(apiKey.trim())
   })
 
-  ipcMain.handle(IPC.settingsClearApiKey, async () => {
+  handle(IPC.settingsClearApiKey, async () => {
     await clearModelApiKey()
   })
 
-  ipcMain.handle(IPC.settingsGet, async (): Promise<AppSettings> => getSettings())
+  handle(IPC.settingsGet, async (): Promise<AppSettings> => getSettings())
 
-  ipcMain.handle(IPC.settingsSet, async (_event, patch: Partial<AppSettings>) =>
-    setSettings(patch ?? {})
-  )
+  handle(IPC.settingsSet, async (_event, patch: Partial<AppSettings>) => setSettings(patch ?? {}))
 
-  ipcMain.handle(IPC.settingsReset, async (): Promise<AppSettings> => resetSettings())
+  handle(IPC.settingsReset, async (): Promise<AppSettings> => resetSettings())
 
   const site = new SiteSession()
 
-  ipcMain.handle(IPC.siteIsLoggedIn, async () => site.isLoggedIn())
-  ipcMain.handle(IPC.siteLogin, async () => site.login())
-  ipcMain.handle(IPC.siteLogout, async () => site.logout())
-  ipcMain.handle(IPC.siteGetUser, async () => site.getUser())
-  ipcMain.handle(IPC.siteGetMember, async () => site.getMember())
-  ipcMain.handle(IPC.siteSession, async (): Promise<SiteSessionInfo> => {
+  handle(IPC.siteIsLoggedIn, async () => site.isLoggedIn())
+  handle(IPC.siteLogin, async () => site.login())
+  handle(IPC.siteLogout, async () => site.logout())
+  handle(IPC.siteGetUser, async () => site.getUser())
+  handle(IPC.siteGetMember, async () => site.getMember())
+  handle(IPC.siteSession, async (): Promise<SiteSessionInfo> => {
     const tokens = await getOAuthTokens()
     if (!tokens) return { loggedIn: false }
     return { loggedIn: true, scope: tokens.scope, expiresAt: tokens.expiresAt }
   })
-  ipcMain.handle(IPC.siteSearchSubmissions, async (_event, query: SubmissionQuery) =>
+  handle(IPC.siteSearchSubmissions, async (_event, query: SubmissionQuery) =>
     site.searchSubmissions(query ?? {})
   )
-  ipcMain.handle(IPC.siteRetrieveRag, async (_event, query: string, topK?: number) =>
+  handle(IPC.siteRetrieveRag, async (_event, query: string, topK?: number) =>
     site.retrieveRag(query, topK)
   )
-  ipcMain.handle(IPC.siteUploadFile, async (_event, filePath: string, filename?: string) => {
+  handle(IPC.siteUploadFile, async (_event, filePath: string, filename?: string) => {
     const content = await readFile(filePath)
     const url = await site.uploadFile(
       filePath,
@@ -191,22 +297,19 @@ export function registerIpcHandlers(): void {
     )
     return { url }
   })
-  ipcMain.handle(
+  handle(
     IPC.sitePublish,
     async (_event, input: { title: string; content: string; tags?: string; images: string[] }) =>
       site.publish(input)
   )
-  ipcMain.handle(IPC.siteUnpublish, async (_event, postId: number) => site.unpublish(postId))
+  handle(IPC.siteUnpublish, async (_event, postId: number) => site.unpublish(postId))
 
   // ---------------------------------------------------------------- 渲染与检查
 
-  ipcMain.handle(
-    IPC.projectPreviewHtml,
-    async (_event, project: PublicationProject, pageId?: string) => {
-      const document = buildRenderedDocument(await inlineLocalImages(project), pageId)
-      return { html: document.html, width: document.width, height: document.height }
-    }
-  )
+  handle(IPC.projectPreviewHtml, async (_event, project: PublicationProject, pageId?: string) => {
+    const document = buildRenderedDocument(await inlineLocalImages(project), pageId)
+    return { html: document.html, width: document.width, height: document.height }
+  })
 
   const exportProject = async (
     project: PublicationProject,
@@ -243,22 +346,22 @@ export function registerIpcHandlers(): void {
     return { filePath: rendered.filePath, filePaths: [rendered.filePath] }
   }
 
-  ipcMain.handle(IPC.projectExportPng, async (_event, project: PublicationProject) => {
+  handle(IPC.projectExportPng, async (_event, project: PublicationProject) => {
     const result = await exportProject(project, 'png')
     return result ? { filePaths: result.filePaths } : null
   })
-  ipcMain.handle(IPC.projectExportPdf, async (_event, project: PublicationProject) => {
+  handle(IPC.projectExportPdf, async (_event, project: PublicationProject) => {
     const result = await exportProject(project, 'pdf')
     return result ? { filePath: result.filePath } : null
   })
 
-  ipcMain.handle(IPC.checksRunProgrammatic, async (_event, project: PublicationProject) =>
+  handle(IPC.checksRunProgrammatic, async (_event, project: PublicationProject) =>
     runProgrammaticChecks(project)
   )
 
   // -------------------------------------------------------------------- 发布
 
-  ipcMain.handle(IPC.publishIssue, async (_event, project: PublicationProject) => {
+  handle(IPC.publishIssue, async (_event, project: PublicationProject) => {
     const checks = runProgrammaticChecks(project)
     const blocking = checks.filter((check) => check.severity === 'error')
     const missingMetadata = !project.metadata.title || !project.metadata.issue
@@ -295,7 +398,7 @@ export function registerIpcHandlers(): void {
     return { postId: published.postId, imageUrl, blockingChecks: [] }
   })
 
-  ipcMain.handle(IPC.publishUnpublish, async (_event, postId: number) => site.unpublish(postId))
+  handle(IPC.publishUnpublish, async (_event, postId: number) => site.unpublish(postId))
 
   // -------------------------------------------------------------------- Agent
 
@@ -310,20 +413,16 @@ export function registerIpcHandlers(): void {
     emitProject: (project) => emitToRenderer(IPC.projectUpdated, project)
   })
 
-  ipcMain.handle(IPC.agentStart, async (_event, project: PublicationProject, goal: string) =>
+  handle(IPC.agentStart, async (_event, project: PublicationProject, goal: string) =>
     agent.start(project, goal)
   )
-  ipcMain.handle(IPC.agentPause, async () => agent.pause())
-  ipcMain.handle(IPC.agentResume, async (_event, project: PublicationProject) =>
-    agent.resume(project)
-  )
-  ipcMain.handle(IPC.agentStop, async () => agent.stop())
-  ipcMain.handle(IPC.agentApprove, async (_event, requestId: string, approved: boolean) =>
+  handle(IPC.agentPause, async () => agent.pause())
+  handle(IPC.agentResume, async (_event, project: PublicationProject) => agent.resume(project))
+  handle(IPC.agentStop, async () => agent.stop())
+  handle(IPC.agentApprove, async (_event, requestId: string, approved: boolean) =>
     agent.approve(requestId, approved)
   )
-  ipcMain.handle(IPC.agentRestore, async (_event, project?: PublicationProject) =>
-    agent.restore(project)
-  )
+  handle(IPC.agentRestore, async (_event, project?: PublicationProject) => agent.restore(project))
 
   // 退出时只释放数据库句柄：挂起的运行与待审批项留给下次启动恢复
   app.on('before-quit', () => {

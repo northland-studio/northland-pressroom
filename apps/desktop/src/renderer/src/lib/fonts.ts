@@ -16,8 +16,16 @@ interface LocalFontData {
   fullName: string
 }
 
+interface CustomFont {
+  family: string
+  url: string
+}
+
 interface FontsBridge {
-  fonts?: { list(): Promise<string[]> }
+  fonts?: {
+    list(): Promise<string[]>
+    listCustom(): Promise<CustomFont[]>
+  }
 }
 
 const FALLBACK_FONTS = [
@@ -87,4 +95,31 @@ export async function listSystemFonts(): Promise<SystemFont[]> {
 
 export function clearFontCache(): void {
   cache = null
+}
+
+/**
+ * 加载 userData/fonts 与安装目录里的自定义字体。
+ * 用 FontFace + file:// URL 注册，失败时静默跳过（仅在列表里显示名称）。
+ */
+export async function loadCustomFonts(): Promise<void> {
+  const bridge = (window as unknown as { pressroom?: FontsBridge }).pressroom
+  if (!bridge?.fonts?.listCustom) return
+  try {
+    const fonts = await bridge.fonts.listCustom()
+    await Promise.all(
+      fonts.map(async (font) => {
+        if (document.fonts.check(`12px "${font.family}"`)) return
+        try {
+          const face = new FontFace(font.family, `url("${font.url}")`)
+          await face.load()
+          document.fonts.add(face)
+        } catch {
+          // 单个字体加载失败不影响其它字体
+        }
+      })
+    )
+    clearFontCache()
+  } catch {
+    // 桥接不可用时忽略
+  }
 }

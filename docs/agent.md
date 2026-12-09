@@ -5,13 +5,13 @@
 
 ## 一、组成
 
-| 包                                    | 职责                                                                       |
-| ------------------------------------- | -------------------------------------------------------------------------- |
-| `@pressroom/agent-mastra`             | 基于 Mastra 的运行时：角色 Agent、工具适配、审批桥接、出版工作流           |
-| `@pressroom/agent-core`               | 排版 skill、工具预算 `AgentBudget`、时间线事件类型 `AgentTimelineEvent`    |
-| `@pressroom/agent-tools`              | 25 个结构化工具 + `ToolContext` 契约                                       |
-| `@pressroom/model-provider`           | `ModelProvider` 抽象 + `DeepSeekProvider`（文本 / 结构化 / 视觉）          |
-| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与站点/渲染/检查的桥接                 |
+| 包                                    | 职责                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------- |
+| `@pressroom/agent-mastra`             | 基于 Mastra 的运行时：角色 Agent、工具适配、审批桥接、出版工作流        |
+| `@pressroom/agent-core`               | 排版 skill、工具预算 `AgentBudget`、时间线事件类型 `AgentTimelineEvent` |
+| `@pressroom/agent-tools`              | 34 个结构化工具 + `ToolContext` 契约                                    |
+| `@pressroom/model-provider`           | `ModelProvider` 抽象 + `DeepSeekProvider`（文本 / 结构化 / 视觉）       |
+| `apps/desktop/src/main/agent-host.ts` | 主进程宿主：权威项目状态、事件推送、与站点/渲染/检查的桥接              |
 
 ## 二、运行模式
 
@@ -34,25 +34,25 @@
 
 `AgentBudget`（`DEFAULT_BUDGET`）是 `ToolContext` 的契约字段；`maxSteps` 同时作为 Mastra 的 `maxSteps` 上限：
 
-| 项              | 默认   | 说明                    |
-| --------------- | ------ | ----------------------- |
+| 项              | 默认   | 说明                                     |
+| --------------- | ------ | ---------------------------------------- |
 | `maxSteps`      | 40     | 单次 Run 的最大工具步数（设置页默认 80） |
-| `maxIterations` | 5      | 视觉自检 / 修订最大轮次 |
-| `tokenBudget`   | 400000 | 累计 token 上限         |
-| `visionBudget`  | 5      | 视觉模型调用上限        |
-| `retryLimit`    | 2      | 单个工具的最大重试次数  |
+| `maxIterations` | 5      | 视觉自检 / 修订最大轮次                  |
+| `tokenBudget`   | 400000 | 累计 token 上限                          |
+| `visionBudget`  | 5      | 视觉模型调用上限                         |
+| `retryLimit`    | 2      | 单个工具的最大重试次数                   |
 
 步数耗尽时 Mastra 结束本次运行，Timeline 里写明原因，不会无限循环。
 
 ## 五、工具（`AGENT_TOOLS`）
 
-读：`get_project`、`get_regions`、`get_elements`、`inspect_layout`
+读：`get_project`、`get_regions`、`get_elements`、`get_element`、`inspect_layout`
 
-写：`create_page`、`create_text`、`update_text`、`create_image`、`update_image`、`move_element`、`resize_element`、`rotate_element`、`delete_element`、`group_elements`、`ungroup_elements`
+写：`create_page`、`create_text`、`update_text`、`create_image`、`update_image`、`move_element`、`resize_element`、`rotate_element`、`delete_element`、`group_elements`、`ungroup_elements`、`reorder_element`、`create_region`、`update_region`、`delete_region`、`set_page_background`、`set_project_meta`
 
 版面与检查：`create_layout_plan`、`apply_layout_plan`、`render_page`、`run_programmatic_check`、`run_visual_check`
 
-信息：`search_submissions`、`retrieve_rag`、`search_assets`
+信息：`search_submissions`、`retrieve_rag`、`search_assets`、`list_field_tokens`
 
 控制：`request_human_approval`、`pause_agent`、`resume_agent`
 
@@ -61,15 +61,17 @@
 - 每个工具先检查 `ctx.shouldStop()`，为真时返回 `{ ok: false, reason: 'agent_stopped' }`。
 - 版面相关的工具（读 / 写 / 巡检 / 渲染）都接受可选 `page_id`，缺省第一页；页面不存在时返回 `{ ok: false, reason: '页面 X 不存在' }`。
 - 写操作一律走 `publication-schema` 的 operations（`source: 'agent'`，布局方案用 `'agent_batch'`，并把 `page_id` 透传成 `pageId`）；`changed === false` 时返回 `{ ok: false, reason }`，不抛异常。
-- Agent **不能**新建区域、不能调整区域尺寸；空间不足时用 `create_page` 扩版（新页自带工作区），或 `request_human_approval`。
+- Agent 可以通过 `create_region` / `update_region` / `delete_region` 调整区域（锁定与类型限制由 operations 校验）；空间不足时仍优先 `create_page` 扩版。
 - Agent **可以新建页面**（`create_page`：默认生成整页工作区，或 `copy_regions_from_page_id` 复用某页区域结构、不带元素），但**不能**复制 / 删除 / 移动 / 重命名页面，operations 层对这些动作仍然拒绝 Agent 来源；Agent 新建的页面只能包含未锁定的 `agent_workspace` 区域，且不能直接带入元素。
-- 文字样式可完整调整：`fontFamily`（CSS 字体族）、`fontSize`、`fontWeight`、`letterSpacing`、`lineHeight`、`textAlign`、`color`、`backgroundColor`、`borderColor` / `borderWidth` / `borderRadius`、`opacity`；图片另有 `objectFit`。`create_layout_plan` 的条目与 `apply_layout_plan` 的 spec 同样支持这些字段。
+- 文字样式可完整调整：`fontFamily`（CSS 字体族）、`fontSize`、`fontWeight`、`letterSpacing`、`lineHeight`、`textStrokeWidth` / `textStrokeColor`（描边）、`textAlign`、`color`、`backgroundColor`、`borderColor` / `borderWidth` / `borderRadius`、`opacity`；图片另有 `objectFit` 与 `imageScale`。`create_layout_plan` 的条目与 `apply_layout_plan` 的 spec 同样支持这些字段。
+- `list_field_tokens` 返回文本可用的程序字段变量（日期、星期、农历 `{lunar}` / `{lunarYear}` / `{lunarMonth}` / `{lunarDay}`、生肖 `{shengxiao}`、节气 `{jieqi}` 等）及示例，Agent 不确定时应先调用它。
 - `search_submissions` 额外返回 `images[]`（从投稿 `files[]` 里筛出的可直接插图地址，含 `url` / `name` / `width` / `height`），可直接作为 `create_image` 或布局方案条目的 `uri`。
 - `get_project` 返回页面摘要（`pageCount` 与每页 `id` / `name` / `canvas` / 区域数 / 元素数），Agent 先读摘要再决定操作哪一页。
 - `run_programmatic_check` 覆盖项目里的每一页，结果带 `pageId`。
-- 需要人工确认的工具：`delete_element`、`request_human_approval`，以及 `apply_layout_plan`（当方案中任一元素超出所属区域时）。
+- 需要人工确认的工具：`delete_element`、`delete_region`、`request_human_approval`，以及 `apply_layout_plan`（当方案中任一元素超出所属区域时）。
 - `run_visual_check` 先真实渲染指定页的 PNG，再把图片以 `data:image/png;base64,...` 交给视觉模型，要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）。
 - 渲染前主进程会把本地与远程图片统一内联成 data URL（`inlineLocalImages`），避免 Playwright 在 `about:blank` 源下加载失败导致渲染出空白图。
+- 运行结束时宿主会生成一条 `raw.summary = true` 的 `state` 事件，用中文总结本次工具调用 / 版面编辑 / 错误数量，渲染层把它显示为总结气泡。
 
 ## 六、写入边界
 
@@ -109,11 +111,11 @@ Normal Mode 只显示进度；Debug Mode 额外显示 `raw`（工具入参、返
 
 Agent 的执行状态、挂起快照与审批记录持久化在 **Electron userData 下的 `agent-state/`**，与出版物 `.xpress` 完全分离：
 
-| 文件                   | 内容                                                             |
-| ---------------------- | ---------------------------------------------------------------- |
-| `agent-state.db`       | Mastra LibSQL storage：workflow 快照、Agent 挂起运行、工具审批快照 |
-| `journal.json`         | 运行日志（模式 / 目标 / 状态）与审批记录，含 `version` 字段       |
-| `agent-state.current`  | 当前生效的库文件名（损坏重建后指向新库）                         |
+| 文件                  | 内容                                                               |
+| --------------------- | ------------------------------------------------------------------ |
+| `agent-state.db`      | Mastra LibSQL storage：workflow 快照、Agent 挂起运行、工具审批快照 |
+| `journal.json`        | 运行日志（模式 / 目标 / 状态）与审批记录，含 `version` 字段        |
+| `agent-state.current` | 当前生效的库文件名（损坏重建后指向新库）                           |
 
 约束：
 

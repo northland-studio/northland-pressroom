@@ -7,8 +7,10 @@ import { setPlaywrightModulePath } from '@pressroom/render-engine'
 import { IPC } from '../shared/ipc'
 import { registerIpcHandlers } from './ipc'
 import { configureLibsqlRuntime } from './libsql-runtime'
+import { createLogger } from './logger'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+const log = createLogger('main')
 
 /**
  * 打包后 playwright、Chromium 与 LibSQL 运行时随 extraResources 携带：
@@ -178,13 +180,18 @@ function registerWindowHandlers(): void {
 // 主进程兜底：未捕获异常 / Promise 拒绝默认会直接带走进程，
 // 这里记录到 stderr 并保持应用存活，避免「切个面板就整个应用消失」
 process.on('unhandledRejection', (reason) => {
-  console.error('[main] unhandledRejection', reason)
+  log.error('unhandledRejection', { reason })
 })
 process.on('uncaughtException', (error) => {
-  console.error('[main] uncaughtException', error)
+  log.error('uncaughtException', error)
 })
 
 app.whenReady().then(() => {
+  log.info('应用启动', {
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    platform: process.platform
+  })
   // 自绘菜单栏，不使用系统默认菜单
   Menu.setApplicationMenu(null)
   configurePackagedRuntime()
@@ -202,5 +209,5 @@ app.on('window-all-closed', () => {
 })
 
 app.on('render-process-gone', (_event, contents, details) => {
-  console.error('[main] render-process-gone', contents.getURL(), JSON.stringify(details))
+  log.error('render-process-gone', { url: contents.getURL(), details })
 })

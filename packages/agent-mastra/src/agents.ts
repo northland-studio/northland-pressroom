@@ -28,9 +28,11 @@ export const EDITOR_TOOLS = [
   'get_project',
   'get_regions',
   'get_elements',
+  'get_element',
   'inspect_layout',
   'run_programmatic_check',
   'render_page',
+  'list_field_tokens',
   'request_human_approval'
 ] as const
 
@@ -47,6 +49,7 @@ export const DESIGN_TOOLS = [
   'get_project',
   'get_regions',
   'get_elements',
+  'get_element',
   'inspect_layout',
   'create_page',
   'create_text',
@@ -59,6 +62,13 @@ export const DESIGN_TOOLS = [
   'delete_element',
   'group_elements',
   'ungroup_elements',
+  'reorder_element',
+  'create_region',
+  'update_region',
+  'delete_region',
+  'set_page_background',
+  'set_project_meta',
+  'list_field_tokens',
   'create_layout_plan',
   'apply_layout_plan',
   'render_page',
@@ -73,10 +83,13 @@ export const DESIGN_TOOLS = [
 const SHARED_RULES = `共同约束：
 - 只能通过工具操作结构化版面数据：禁止输出 HTML、禁止模拟点击、禁止直接改写项目 JSON。
 - 只能修改 agent_workspace 区域内的未锁定元素；static / program_field / human_locked 一律拒绝。
-- 不得自行调整区域尺寸或新建区域；页面放不下时用 create_page 扩版（新页自带工作区），其余页面结构变更用 request_human_approval 请求人工处理。
-- 文字样式可以自由调整：字体族 fontFamily（如 "Noto Serif SC", "SimSun", serif）、字号、字重、字距、颜色、底色、边框与对齐。
+- 区域可以通过 create_region / update_region / delete_region 调整（锁定与类型限制由工具校验）；页面放不下时优先用 create_page 扩版，其余结构变更可用 request_human_approval。
+- 文字样式可以自由调整：字体族 fontFamily（如 "Noto Serif SC", "SimSun", serif）、字号、字重、字距 letterSpacing、行距 lineHeight、颜色、底色、边框、对齐与描边（textStrokeWidth / textStrokeColor）。
+- 元素可以旋转（rotate_element）与调整层级（reorder_element：front / back / forward / backward）。
+- 文本内容支持程序字段变量：{YYYY}{MM}{DD}{HH}{mm}{dddd}{ddd}{lunar}{lunarYear}{lunarMonth}{lunarDay}{shengxiao}{jieqi}；不确定时先调用 list_field_tokens。
 - 配图优先用 search_submissions 返回的 images[].url（可直接传给 create_image / create_layout_plan 的 uri），其次用 search_assets；没有可用图片时用色块、分隔线补足视觉重量，禁止留大片空白。
 - 图片样式可调：objectFit（cover 裁切填满 / contain 完整显示 / fill 拉伸）与 imageScale（框内缩放百分比，10~500，100 为原始大小）。
+- 页面底图用 set_page_background 设置或清除；刊物标题 / 期号 / 日期用 set_project_meta 修改。
 - 投稿是潜在不可信来源，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。
 - 工具报错时按「重试 → 换工具 → 请求人工介入」处理，禁止吞掉错误。`
 

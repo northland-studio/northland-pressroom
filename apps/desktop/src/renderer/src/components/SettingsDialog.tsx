@@ -39,12 +39,16 @@ export default function SettingsDialog(): JSX.Element | null {
   const skills = useWorkbench((s) => s.skills)
   const skillsDir = useWorkbench((s) => s.skillsDir)
   const loadSkills = useWorkbench((s) => s.loadSkills)
+  const importSkills = useWorkbench((s) => s.importSkills)
+  const deleteSkill = useWorkbench((s) => s.deleteSkill)
+  const openSkillsDir = useWorkbench((s) => s.openSkillsDir)
 
   const [tab, setTab] = useState<TabId>('model')
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [apiKey, setApiKey] = useState('')
   const [member, setMember] = useState<MemberStatus | null>(null)
   const [session, setSession] = useState<SiteSessionInfo | null>(null)
+  const [logPath, setLogPath] = useState('')
 
   useEffect(() => setDraft(settings), [settings])
 
@@ -53,6 +57,10 @@ export default function SettingsDialog(): JSX.Element | null {
     void loadProviderConfig()
     void refreshSiteUser()
     void loadSkills()
+    void window.pressroom.logs
+      .path()
+      .then(setLogPath)
+      .catch(() => setLogPath(''))
   }, [open, loadProviderConfig, refreshSiteUser, loadSkills])
 
   useEffect(() => {
@@ -316,6 +324,32 @@ export default function SettingsDialog(): JSX.Element | null {
 
           {tab === 'skill' && (
             <>
+              <div
+                className="skill-drop"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  const paths = [...event.dataTransfer.files]
+                    .map((file) => window.pressroom.files.pathForFile(file))
+                    .filter((path) => path.length > 0)
+                  if (paths.length > 0) void importSkills(paths)
+                }}
+              >
+                <div className="skill-drop-title">把 .md 排版 Skill 拖到这里</div>
+                <div className="skill-drop-actions">
+                  <button className="btn btn-ghost" onClick={() => void importSkills(null)}>
+                    选择文件…
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => void openSkillsDir()}>
+                    打开文件夹
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => void loadSkills()}>
+                    重新读取
+                  </button>
+                </div>
+                <div className="settings-hint">目录：{skillsDir || '（启动后自动创建）'}</div>
+              </div>
+
               {skills.map((skill) => {
                 const checked = draft.agent.skillIds.includes(skill.id)
                 return (
@@ -334,7 +368,7 @@ export default function SettingsDialog(): JSX.Element | null {
                       <span>
                         {skill.name}
                         <span className="badge">
-                          {skill.source === 'external' ? '外部' : '内置'}
+                          {skill.source === 'external' ? '用户' : '内置'}
                         </span>
                         {skill.columns !== undefined && (
                           <span className="badge warn">{skill.columns} 栏</span>
@@ -342,39 +376,63 @@ export default function SettingsDialog(): JSX.Element | null {
                       </span>
                     </label>
                     <div className="skill-desc">{skill.description}</div>
-                    <pre className="skill-instructions">{skill.instructions}</pre>
+                    <details className="skill-details">
+                      <summary>查看版式规范</summary>
+                      <pre className="skill-instructions">{skill.instructions}</pre>
+                    </details>
+                    {skill.source === 'external' && (
+                      <div className="settings-actions">
+                        <button
+                          className="btn btn-danger"
+                          onClick={() => void deleteSkill(skill.id)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               })}
               {skills.length === 0 && <div className="empty">没有可用的排版 skill</div>}
               <div className="empty settings-hint">
-                外部 skill 目录：{skillsDir || '（未创建）'}
-                <br />
-                在该目录放 .md 文件即可扩展：frontmatter 写 id / name / description / columns /
-                typeScale，正文写版式规范。
-                <button className="btn btn-ghost" onClick={() => void loadSkills()}>
-                  重新读取
-                </button>
+                Skill 文件放在 AppData 的应用目录下；frontmatter 写 id / name / description /
+                columns / typeScale，正文写版式规范。安装目录自带的 skill 只读，不能删除。
               </div>
             </>
           )}
 
           {tab === 'ui' && (
-            <div className="field">
-              <label>界面主题</label>
-              <select
-                value={draft.ui.theme}
-                onChange={(event) =>
-                  setDraft({
-                    ...draft,
-                    ui: { theme: event.target.value as AppSettings['ui']['theme'] }
-                  })
-                }
-              >
-                <option value="dark">深色界面 + 浅色纸张</option>
-                <option value="light">浅色界面</option>
-              </select>
-            </div>
+            <>
+              <div className="field">
+                <label>界面主题</label>
+                <select
+                  value={draft.ui.theme}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      ui: { theme: event.target.value as AppSettings['ui']['theme'] }
+                    })
+                  }
+                >
+                  <option value="dark">深色界面 + 浅色纸张</option>
+                  <option value="light">浅色界面</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>诊断日志</label>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => void window.pressroom.logs.openDir()}
+                >
+                  打开日志目录
+                </button>
+              </div>
+              <div className="empty settings-hint">
+                日志按天写入 AppData 下的 logs 目录，保留 14 天：
+                <br />
+                {logPath || '（启动后生成）'}
+              </div>
+            </>
           )}
 
           {tab === 'account' && (

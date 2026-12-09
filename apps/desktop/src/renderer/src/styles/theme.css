@@ -714,13 +714,22 @@ textarea {
 
 .canvas-element .handle {
   position: absolute;
-  right: -4px;
-  bottom: -4px;
-  width: 8px;
-  height: 8px;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
   background: var(--primary);
-  border: 1px solid #fff;
+  border: 2px solid #fff;
+  border-radius: 3px;
   cursor: nwse-resize;
+  z-index: 20;
+}
+
+/* 视觉 12px，热区扩大到 24px：画布缩小时也能轻松抓住 */
+.canvas-element .handle::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
 }
 
 .snap-guide {
@@ -1279,4 +1288,285 @@ textarea {
 .titlebar .gear-btn:hover {
   background: var(--chrome-3);
   color: var(--text-1);
+}
+
+/* ---------- 1.0.1: Agent 对话气泡 ---------- */
+
+.agent-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 400;
+}
+
+.agent-view-switch button {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+}
+
+.agent-view-switch button.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.chat-stream {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px 8px;
+}
+
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.chat-msg .chat-meta {
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.chat-msg.user {
+  align-items: flex-end;
+}
+
+.chat-msg.user .chat-bubble {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary);
+  color: var(--text-1);
+  border-radius: 8px 8px 2px 8px;
+}
+
+.chat-bubble {
+  max-width: 92%;
+  padding: 6px 10px;
+  border-radius: 8px 8px 8px 2px;
+  background: var(--chrome-2);
+  border: 1px solid var(--line-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+}
+
+.chat-msg.error .chat-bubble {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.chat-msg.summary .chat-bubble {
+  border-color: var(--ok);
+}
+
+.chat-detail {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.chat-think {
+  max-width: 92%;
+  background: var(--chrome-2);
+  border: 1px dashed var(--line-soft);
+  border-radius: 8px;
+  padding: 4px 8px;
+  color: var(--text-2);
+}
+
+.chat-think summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.chat-think .detail {
+  margin-top: 4px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.chat-tool-card {
+  max-width: 92%;
+  background: var(--chrome-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.chat-tool-card summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+
+.chat-tool-line {
+  padding: 3px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: 11px;
+}
+
+.chat-tool-line .detail {
+  color: var(--text-3);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.chat-attachment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-attachment-label {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.chat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+}
+
+.chat-tag button {
+  color: var(--primary);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.chat-attachment-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+/* ---------- 1.0.1: 素材 / 检查详情 ---------- */
+
+.asset-item,
+.check-item {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.asset-item > summary,
+.check-item > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.asset-item > summary::-webkit-details-marker,
+.check-item > summary::-webkit-details-marker {
+  display: none;
+}
+
+.asset-detail {
+  display: flex;
+  gap: 8px;
+  padding: 6px 2px 8px;
+}
+
+.asset-detail img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  background: var(--chrome-0);
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  flex: none;
+}
+
+.asset-meta,
+.check-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.check-detail {
+  padding: 4px 2px 8px;
+}
+
+.asset-uri {
+  color: var(--text-3);
+  word-break: break-all;
+  max-height: 48px;
+  overflow: auto;
+}
+
+/* ---------- 1.0.1: Skill 拖拽区 / 近期文件 ---------- */
+
+.skill-drop {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  margin-bottom: 10px;
+  border: 1px dashed var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--chrome-1);
+}
+
+.skill-drop-title {
+  color: var(--text-2);
+  text-align: center;
+}
+
+.skill-drop-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+}
+
+.skill-details summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.recent-dialog {
+  width: 640px;
+  max-width: 92vw;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.recent-name {
+  color: var(--text-1);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.recent-name:hover {
+  color: var(--primary);
+}
+
+.recent-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 11px;
 }

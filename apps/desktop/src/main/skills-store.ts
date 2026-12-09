@@ -1,16 +1,31 @@
 import { existsSync } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { copyFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { app } from 'electron'
 import { BUILTIN_SKILLS, type AgentSkill } from '@pressroom/agent-core'
+import type { SkillImportResult } from '../shared/ipc'
 
 const DIR = 'skills'
 const MAX_FILES = 50
 const MAX_INSTRUCTIONS = 20_000
 
-/** 外部 skill 目录：userData/skills/*.md */
+/** 外部 skill 目录：userData/skills/*.md（用户可写） */
 export function skillsDir(): string {
   return join(app.getPath('userData'), DIR)
+}
+
+/** 安装目录随包携带的只读补充 skill 目录 */
+export function bundledSkillsDir(): string | null {
+  const candidate = app.isPackaged
+    ? join(process.resourcesPath, 'skills')
+    : join(app.getAppPath(), 'resources', 'skills')
+  return existsSync(candidate) ? candidate : null
+}
+
+export function ensureSkillsDir(): void {
+  if (!existsSync(skillsDir())) {
+    void mkdir(skillsDir(), { recursive: true })
+  }
 }
 
 interface Frontmatter {
@@ -81,8 +96,7 @@ function parseSkill(fileName: string, text: string): AgentSkill | null {
   }
 }
 
-async function readExternalSkills(): Promise<AgentSkill[]> {
-  const dir = skillsDir()
+async function readSkillsIn(dir: string, source: 'external' | 'builtin'): Promise<AgentSkill[]> {
   if (!existsSync(dir)) return []
   let files: string[]
   try {
@@ -97,10 +111,10 @@ async function readExternalSkills(): Promise<AgentSkill[]> {
   const seen = new Set<string>()
   for (const file of files) {
     try {
-      const skill = parseSkill(file, await readFile(join(dir, file), 'utf8'))
-      if (!skill || seen.has(skill.id)) continue
-      seen.add(skill.id)
-      skills.push(skill)
+      const parsed = parseSkill(file, await readFile(join(dir, file), 'utf8'))
+      if (!parsed || seen.has(parsed.id)) continue
+      seen.add(parsed.id)
+      skills.push({ ...parsed, source })
     } catch {
       // 单个文件读取失败不影响其它 skill
     }
@@ -108,9 +122,60 @@ async function readExternalSkills(): Promise<AgentSkill[]> {
   return skills
 }
 
-/** 内置 + 外部 skill；同 id 时外部覆盖内置 */
+/**
+ * 内置 + 用户目录 + 安装目录只读补充。
+ * 优先级：内置 < 安装目录 < userData，同 id 时后者覆盖前者。
+ */
 export async function listSkills(): Promise<AgentSkill[]> {
-  const external = await readExternalSkills()
+  const bundled = bundledSkillsDir()
+  const supplements = bundled ? await readSkillsIn(bundled, 'builtin') : ([] as AgentSkill[])
+  const external = await readSkillsIn(skillsDir(), 'external')
+
   const externalIds = new Set(external.map((skill) => skill.id))
-  return [...BUILTIN_SKILLS.filter((skill) => !externalIds.has(skill.id)), ...external]
+  const supplementIds = new Set(supplements.map((skill) => skill.id))
+  return [
+    ...BUILTIN_SKILLS.filter((skill) => !supplementIds.has(skill.id) && !externalIds.has(skill.id)),
+    ...supplements.filter((skill) => !externalIds.has(skill.id)),
+    ...external
+  ]
+}
+
+/** 导入 skill 文件到 userData/skills；校验 frontmatter 与正文有效 */
+export async function importSkillFiles(paths: string[]): Promise<SkillImportResult> {
+  await mkdir(skillsDir(), { recursive: true })
+  const failed: string[] = []
+  let imported = 0
+
+  for (const source of paths) {
+    try {
+      if (!source.toLowerCase().endsWith('.md')) throw new Error('仅支持 .md 文件')
+      const text = await readFile(source, 'utf8')
+      const skill = parseSkill(basename(source), text)
+      if (!skill) throw new Error('缺少 frontmatter 或正文为空')
+      await copyFile(source, join(skillsDir(), basename(source)))
+      imported += 1
+    } catch {
+      failed.push(basename(source))
+    }
+  }
+
+  return { imported, failed }
+}
+
+/** 删除 userData 下的外部 skill（内置与安装目录补充不可删） */
+export async function deleteSkill(id: string): Promise<void> {
+  const dir = skillsDir()
+  if (!existsSync(dir)) return
+  const files = (await readdir(dir)).filter((name) => name.toLowerCase().endsWith('.md'))
+  for (const file of files) {
+    try {
+      const skill = parseSkill(file, await readFile(join(dir, file), 'utf8'))
+      if (skill?.id === id) {
+        await unlink(join(dir, file))
+        return
+      }
+    } catch {
+      // 忽略无法解析的文件
+    }
+  }
 }

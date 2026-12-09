@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { hasFieldToken, resolveFieldTemplate, type FieldContext } from '@pressroom/field-templates'
 import type { PublicationElement } from '@pressroom/publication-schema'
 import { activePageOf, useWorkbench } from '../store/workbench'
+import CanvasContextMenu, { type ContextTarget } from './CanvasContextMenu'
 
 interface Box {
   x: number
@@ -67,6 +68,11 @@ export default function CanvasView(): JSX.Element {
   const moveElementTo = useWorkbench((s) => s.moveElementTo)
   const resizeElementTo = useWorkbench((s) => s.resizeElementTo)
   const deleteSelected = useWorkbench((s) => s.deleteSelected)
+  const copySelection = useWorkbench((s) => s.copySelection)
+  const cutSelection = useWorkbench((s) => s.cutSelection)
+  const pasteClipboard = useWorkbench((s) => s.pasteClipboard)
+  const addElementAttachment = useWorkbench((s) => s.addElementAttachment)
+  const addRegionAttachment = useWorkbench((s) => s.addRegionAttachment)
 
   const stageRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -76,6 +82,7 @@ export default function CanvasView(): JSX.Element {
   const [override, setOverride] = useState<Record<string, Box>>({})
   const [guides, setGuides] = useState<Guides>({ vertical: [], horizontal: [] })
   const [scroll, setScroll] = useState({ x: 0, y: 0 })
+  const [menu, setMenu] = useState<{ x: number; y: number; target: ContextTarget } | null>(null)
 
   const page = activePageOf(project, activePageId)
 
@@ -98,17 +105,51 @@ export default function CanvasView(): JSX.Element {
   const canvasWidth = page?.canvas.width ?? 2480
   const canvasHeight = page?.canvas.height ?? 3508
 
-  // 键盘：Delete 删除、Esc 回到选择工具
+  // 键盘：Delete 删除、Esc 回到选择工具、复制 / 剪切 / 粘贴 / 添加到对话
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      const mod = event.ctrlKey || event.metaKey
+      if (mod && event.key.toLowerCase() === 'c') {
+        event.preventDefault()
+        copySelection()
+        return
+      }
+      if (mod && event.key.toLowerCase() === 'x') {
+        event.preventDefault()
+        cutSelection()
+        return
+      }
+      if (mod && event.key.toLowerCase() === 'v') {
+        // 只有剪贴板里有元素/选区时才拦截 Ctrl+V，避免影响图片粘贴
+        if (!useWorkbench.getState().canvasClipboard) return
+        event.preventDefault()
+        pasteClipboard()
+        return
+      }
+      if (mod && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        const state = useWorkbench.getState()
+        const selectedId = state.selection[0]
+        if (selectedId) addElementAttachment(selectedId)
+        else if (state.selectedRegionId) addRegionAttachment(state.selectedRegionId)
+        return
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') deleteSelected()
       if (event.key === 'Escape') setTool('select')
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [deleteSelected, setTool])
+  }, [
+    deleteSelected,
+    setTool,
+    copySelection,
+    cutSelection,
+    pasteClipboard,
+    addElementAttachment,
+    addRegionAttachment
+  ])
 
   // Ctrl+V 粘贴剪贴板图片（Office 式）
   useEffect(() => {
@@ -387,6 +428,10 @@ export default function CanvasView(): JSX.Element {
               onPointerDown={onPaperPointerDown}
               onPointerMove={onPaperPointerMove}
               onPointerUp={onPaperPointerUp}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                setMenu({ x: event.clientX, y: event.clientY, target: { kind: 'canvas' } })
+              }}
             >
               {page.background && (
                 <img
@@ -419,6 +464,16 @@ export default function CanvasView(): JSX.Element {
                     event.stopPropagation()
                     select([], region.id)
                   }}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    select([], region.id)
+                    setMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      target: { kind: 'region', id: region.id }
+                    })
+                  }}
                 >
                   <span className="label">
                     {region.name}
@@ -447,6 +502,10 @@ export default function CanvasView(): JSX.Element {
                       fontSize: element.style.fontSize,
                       fontWeight: element.style.fontWeight,
                       letterSpacing: element.style.letterSpacing,
+                      WebkitTextStrokeColor: element.style.textStrokeColor,
+                      WebkitTextStrokeWidth: element.style.textStrokeWidth
+                        ? `${element.style.textStrokeWidth}px`
+                        : undefined,
                       color: element.style.color,
                       backgroundColor: element.style.backgroundColor,
                       border: element.style.borderWidth
@@ -474,6 +533,16 @@ export default function CanvasView(): JSX.Element {
                           width: element.width,
                           height: element.height
                         }
+                      })
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      select([element.id], element.regionId)
+                      setMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                        target: { kind: 'element', id: element.id }
                       })
                     }}
                   >
@@ -578,6 +647,15 @@ export default function CanvasView(): JSX.Element {
         >
           在画布上拖拽定义区域（{regionDraftType}）
         </div>
+      )}
+
+      {menu && (
+        <CanvasContextMenu
+          x={menu.x}
+          y={menu.y}
+          target={menu.target}
+          onClose={() => setMenu(null)}
+        />
       )}
     </div>
   )

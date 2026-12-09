@@ -20,9 +20,12 @@ import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import { createId, nowIso } from '@pressroom/shared'
 import type { AppSettings } from '../shared/settings'
 import { inlineLocalImages } from './asset-inline'
+import { createLogger } from './logger'
 import { getModelApiKey } from './secure-store'
 import { listSkills } from './skills-store'
 import type { SiteSession } from './site-session'
+
+const log = createLogger('agent-host')
 
 export interface AgentHostDeps {
   site: SiteSession
@@ -58,7 +61,22 @@ export class AgentHost {
     this.host = new MastraHost({
       getContext: () => this.buildContext(),
       emit: deps.emit,
-      stateDir: deps.stateDir
+      stateDir: deps.stateDir,
+      onState: (state) => {
+        log.info('Agent 状态', state)
+        if (!this.project) return
+        // 把 Mastra 的运行状态写回项目：此前 agentState 从未被更新过
+        this.project = {
+          ...this.project,
+          agentState: {
+            status: state.status,
+            runId: state.runId,
+            currentStep: state.currentStep,
+            updatedAt: nowIso()
+          }
+        }
+        this.deps.emitProject(this.project)
+      }
     })
   }
 
@@ -140,6 +158,12 @@ export class AgentHost {
     this.project = project
     this.budget = { ...settings.agent }
     this.provider = this.createProvider(apiKey, settings)
+    log.info('启动 Agent', {
+      goal,
+      mode: settings.agent.mode,
+      model: settings.model.textModel,
+      thinking: settings.model.thinking
+    })
 
     return this.host.start(goal, {
       apiKey,
@@ -175,17 +199,19 @@ export class AgentHost {
       retrieveRag: (query, topK) => this.deps.site.retrieveRag(query, topK),
       searchAssets: async (query) => {
         const keyword = query.trim().toLowerCase()
-        return (this.project?.assets ?? [])
-          .filter((asset) => !keyword || asset.name.toLowerCase().includes(keyword))
-          // 不可渲染的地址（asset:// 之类）不暴露给 Agent，避免插进去变成空白图
-          .filter((asset) => isUsableImageUri(asset.uri))
-          .map((asset) => ({
-            id: asset.id,
-            name: asset.name,
-            uri: asset.uri,
-            width: asset.width,
-            height: asset.height
-          }))
+        return (
+          (this.project?.assets ?? [])
+            .filter((asset) => !keyword || asset.name.toLowerCase().includes(keyword))
+            // 不可渲染的地址（asset:// 之类）不暴露给 Agent，避免插进去变成空白图
+            .filter((asset) => isUsableImageUri(asset.uri))
+            .map((asset) => ({
+              id: asset.id,
+              name: asset.name,
+              uri: asset.uri,
+              width: asset.width,
+              height: asset.height
+            }))
+        )
       }
     }
 

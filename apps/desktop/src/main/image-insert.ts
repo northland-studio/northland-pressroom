@@ -1,6 +1,5 @@
-import { copyFile, mkdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { readFile } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
 import { clipboard, dialog, nativeImage } from 'electron'
 
 export interface ImportedImage {
@@ -12,28 +11,35 @@ export interface ImportedImage {
 
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif']
 
-/** 把一张本地图片复制进项目的 .assets 目录，返回可用的 file:// 地址与尺寸 */
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+}
+
+function mimeOf(filePath: string): string {
+  return MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/png'
+}
+
+/**
+ * 读取本地图片并直接转成 data URL。
+ * 1.0.1 起项目文件纯自包含：不再把图片复制进 .assets 目录。
+ */
 export async function importImageFromPath(
   source: string,
-  projectFilePath: string
+  _projectFilePath?: string | null
 ): Promise<ImportedImage> {
-  const assetsDir = join(
-    dirname(projectFilePath),
-    `${basename(projectFilePath, extname(projectFilePath))}.assets`
-  )
-  await mkdir(assetsDir, { recursive: true })
-
-  const safeName = basename(source).replace(/[^\w.\-一-龥]+/g, '_')
-  const target = join(assetsDir, `${Date.now()}-${safeName}`)
-  await copyFile(source, target)
-
-  const size = nativeImage.createFromPath(target).getSize()
+  const buffer = await readFile(source)
+  const size = nativeImage.createFromPath(source).getSize()
   if (size.width === 0 || size.height === 0) {
     throw new Error(`无法读取图片尺寸：${basename(source)}`)
   }
 
   return {
-    uri: pathToFileURL(target).href,
+    uri: `data:${mimeOf(source)};base64,${buffer.toString('base64')}`,
     width: size.width,
     height: size.height,
     name: basename(source)
@@ -60,7 +66,7 @@ export async function pickAndImportImages(
   return imported
 }
 
-/** 把剪贴板里的图片存进项目资源目录（Ctrl+V 粘贴图片） */
+/** 把剪贴板里的图片转成 data URL（Ctrl+V 粘贴图片） */
 export async function saveClipboardImage(
   projectFilePath: string | null
 ): Promise<ImportedImage | null> {
@@ -69,18 +75,9 @@ export async function saveClipboardImage(
   const image = clipboard.readImage()
   if (image.isEmpty()) return null
 
-  const assetsDir = join(
-    dirname(projectFilePath),
-    `${basename(projectFilePath, extname(projectFilePath))}.assets`
-  )
-  await mkdir(assetsDir, { recursive: true })
-
-  const target = join(assetsDir, `${Date.now()}-pasted.png`)
-  await writeFile(target, image.toPNG())
-
   const size = image.getSize()
   return {
-    uri: pathToFileURL(target).href,
+    uri: `data:image/png;base64,${image.toPNG().toString('base64')}`,
     width: size.width,
     height: size.height,
     name: '粘贴图片.png'

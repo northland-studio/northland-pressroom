@@ -24,6 +24,12 @@ export default function PropertiesPanel(): JSX.Element {
   const setRegionType = useWorkbench((s) => s.setRegionType)
   const toggleRegionLock = useWorkbench((s) => s.toggleRegionLock)
   const deleteSelectedRegion = useWorkbench((s) => s.deleteSelectedRegion)
+  const updateRegionGeometry = useWorkbench((s) => s.updateRegionGeometry)
+  const updateElementStyle = useWorkbench((s) => s.updateElementStyle)
+  const rotateElementTo = useWorkbench((s) => s.rotateElementTo)
+  const reorderElement = useWorkbench((s) => s.reorderElement)
+  const addElementAttachment = useWorkbench((s) => s.addElementAttachment)
+  const addRegionAttachment = useWorkbench((s) => s.addRegionAttachment)
   const updateMetadata = useWorkbench((s) => s.updateMetadata)
 
   const page = activePageOf(project, activePageId)
@@ -189,6 +195,108 @@ export default function PropertiesPanel(): JSX.Element {
               <option value="justify">两端对齐</option>
             </select>
           </div>
+          <div className="field">
+            <label>行距 / 字距</label>
+            <input
+              type="number"
+              step={0.1}
+              min={0.8}
+              max={3}
+              title="行距（倍数）"
+              value={element.style.lineHeight ?? 1.2}
+              onChange={(event) => {
+                const lineHeight = Number(event.target.value)
+                if (!Number.isFinite(lineHeight) || lineHeight < 0.8 || lineHeight > 3) return
+                updateElementStyle(element.id, { lineHeight })
+              }}
+            />
+            <input
+              type="number"
+              step={0.5}
+              min={-5}
+              max={20}
+              title="字距（px）"
+              value={element.style.letterSpacing ?? 0}
+              onChange={(event) => {
+                const letterSpacing = Number(event.target.value)
+                if (!Number.isFinite(letterSpacing) || letterSpacing < -5 || letterSpacing > 20)
+                  return
+                updateElementStyle(element.id, { letterSpacing })
+              }}
+            />
+          </div>
+          <div className="field">
+            <label>旋转</label>
+            <input
+              type="number"
+              min={-180}
+              max={180}
+              step={1}
+              value={element.rotation}
+              onChange={(event) => rotateElementTo(element.id, Number(event.target.value))}
+            />
+            <span style={{ color: 'var(--text-3)' }}>°</span>
+            <button
+              className="btn btn-ghost"
+              onClick={() => rotateElementTo(element.id, 0)}
+              title="恢复水平"
+            >
+              归零
+            </button>
+          </div>
+          <div className="field">
+            <label>描边</label>
+            <input
+              type="number"
+              min={0}
+              max={10}
+              step={0.5}
+              title="描边宽度（px）"
+              value={element.style.textStrokeWidth ?? 0}
+              onChange={(event) => {
+                const textStrokeWidth = Number(event.target.value)
+                if (
+                  !Number.isFinite(textStrokeWidth) ||
+                  textStrokeWidth < 0 ||
+                  textStrokeWidth > 10
+                ) {
+                  return
+                }
+                updateElementStyle(element.id, { textStrokeWidth })
+              }}
+            />
+            <input
+              type="color"
+              value={element.style.textStrokeColor ?? '#000000'}
+              onChange={(event) =>
+                updateElementStyle(element.id, { textStrokeColor: event.target.value })
+              }
+            />
+          </div>
+          <div className="field">
+            <label>层级</label>
+            <button className="btn btn-ghost" onClick={() => reorderElement(element.id, 'front')}>
+              置顶
+            </button>
+            <button className="btn btn-ghost" onClick={() => reorderElement(element.id, 'forward')}>
+              上移
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => reorderElement(element.id, 'backward')}
+            >
+              下移
+            </button>
+            <button className="btn btn-ghost" onClick={() => reorderElement(element.id, 'back')}>
+              置底
+            </button>
+          </div>
+          <div className="field">
+            <label>对话</label>
+            <button className="btn btn-ghost" onClick={() => addElementAttachment(element.id)}>
+              添加到对话
+            </button>
+          </div>
 
           {element.type === 'Image' && (
             <>
@@ -254,9 +362,50 @@ export default function PropertiesPanel(): JSX.Element {
             </select>
           </div>
           <div className="field">
+            <label>位置</label>
+            <input
+              type="number"
+              title="X"
+              value={Math.round(region.x)}
+              onChange={(event) =>
+                updateRegionGeometry(region.id, { x: Number(event.target.value) })
+              }
+            />
+            <input
+              type="number"
+              title="Y"
+              value={Math.round(region.y)}
+              onChange={(event) =>
+                updateRegionGeometry(region.id, { y: Number(event.target.value) })
+              }
+            />
+          </div>
+          <div className="field">
+            <label>尺寸</label>
+            <input
+              type="number"
+              title="宽"
+              value={Math.round(region.width)}
+              onChange={(event) =>
+                updateRegionGeometry(region.id, { width: Number(event.target.value) })
+              }
+            />
+            <input
+              type="number"
+              title="高"
+              value={Math.round(region.height)}
+              onChange={(event) =>
+                updateRegionGeometry(region.id, { height: Number(event.target.value) })
+              }
+            />
+          </div>
+          <div className="field">
             <label>锁定</label>
             <button className="btn btn-ghost" onClick={() => toggleRegionLock(region.id)}>
               {region.locked ? '解锁' : '锁定'}
+            </button>
+            <button className="btn btn-ghost" onClick={() => addRegionAttachment(region.id)}>
+              添加到对话
             </button>
             <button className="btn btn-danger" onClick={deleteSelectedRegion}>
               删除

@@ -172,6 +172,11 @@ function styleDeclarations(style: ElementStyle, withBorder = true): string[] {
   if (style.fontWeight !== undefined) out.push(`font-weight: ${num(style.fontWeight)}`)
   if (style.lineHeight !== undefined) out.push(`line-height: ${num(style.lineHeight)}`)
   if (style.letterSpacing !== undefined) out.push(`letter-spacing: ${px(style.letterSpacing)}`)
+  if (style.textStrokeWidth !== undefined && style.textStrokeWidth > 0) {
+    out.push(
+      `-webkit-text-stroke: ${px(style.textStrokeWidth)} ${cssValue(style.textStrokeColor ?? '#000000')}`
+    )
+  }
   if (style.textAlign !== undefined) out.push(`text-align: ${style.textAlign}`)
   if (style.color !== undefined) out.push(`color: ${cssValue(style.color)}`)
   if (style.backgroundColor !== undefined) {

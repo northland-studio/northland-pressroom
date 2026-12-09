@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@pressroom/agent-core": "workspace:*",
+    "@pressroom/field-templates": "workspace:*",
     "@pressroom/model-provider": "workspace:*",
     "@pressroom/publication-schema": "workspace:*",
     "@pressroom/shared": "workspace:*",

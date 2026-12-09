@@ -35,6 +35,21 @@ export interface ProjectFile {
   project: PublicationProject
 }
 
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+/** 用户导入的自定义字体（放在 userData/fonts） */
+export interface CustomFontFile {
+  family: string
+  /** file:// URL，渲染层用 FontFace 动态加载 */
+  url: string
+}
+
+/** Skill 导入结果 */
+export interface SkillImportResult {
+  imported: number
+  failed: string[]
+}
+
 export interface AgentTimelineEvent {
   id: string
   at: string
@@ -142,10 +157,24 @@ export interface PressroomApi {
   }
   fonts: {
     list(): Promise<string[]>
+    /** 从文件对话框选择字体并复制到 userData/fonts；返回导入数量 */
+    import(): Promise<SkillImportResult>
+    /** 扫描 userData/fonts 与安装目录 fonts，返回可加载的自定义字体 */
+    listCustom(): Promise<CustomFontFile[]>
+    openDir(): Promise<void>
   }
   skills: {
     /** 内置 + 用户目录里的外部排版 skill */
     list(): Promise<{ skills: AgentSkill[]; dir: string }>
+    /** 导入 skill（Markdown）；paths 为空时主进程弹出文件选择框 */
+    import(paths: string[] | null): Promise<SkillImportResult>
+    delete(id: string): Promise<void>
+    openDir(): Promise<void>
+  }
+  logs: {
+    write(level: LogLevel, module: string, message: string, meta?: unknown): Promise<void>
+    path(): Promise<string>
+    openDir(): Promise<void>
   }
   files: {
     /** 拖拽进来的 File 对象 → 本地路径（Electron 32+ 用 webUtils） */
@@ -166,7 +195,16 @@ export const IPC = {
   projectImportImagePaths: 'project:import-image-paths',
   projectPasteImage: 'project:paste-image',
   fontsList: 'fonts:list',
+  fontsImport: 'fonts:import',
+  fontsListCustom: 'fonts:list-custom',
+  fontsOpenDir: 'fonts:open-dir',
   skillsList: 'skills:list',
+  skillsImport: 'skills:import',
+  skillsDelete: 'skills:delete',
+  skillsOpenDir: 'skills:open-dir',
+  logsWrite: 'logs:write',
+  logsPath: 'logs:path',
+  logsOpenDir: 'logs:open-dir',
   projectUpdated: 'project:updated',
   settingsGetProvider: 'settings:get-provider',
   settingsSetApiKey: 'settings:set-api-key',

@@ -5,6 +5,7 @@ export const AGENT_TOOL_NAMES = [
   'get_project',
   'get_regions',
   'get_elements',
+  'get_element',
   'create_page',
   'create_text',
   'update_text',
@@ -16,6 +17,13 @@ export const AGENT_TOOL_NAMES = [
   'delete_element',
   'group_elements',
   'ungroup_elements',
+  'reorder_element',
+  'create_region',
+  'update_region',
+  'delete_region',
+  'set_page_background',
+  'set_project_meta',
+  'list_field_tokens',
   'create_layout_plan',
   'apply_layout_plan',
   'inspect_layout',
@@ -43,7 +51,11 @@ export type AgentPermission =
   | 'request_publish'
 
 /** 默认需要人工确认的高风险工具 */
-export const HIGH_RISK_TOOLS: AgentToolName[] = ['delete_element', 'request_human_approval']
+export const HIGH_RISK_TOOLS: AgentToolName[] = [
+  'delete_element',
+  'delete_region',
+  'request_human_approval'
+]
 
 export interface AgentToolDefinition<I = unknown, O = unknown> {
   name: AgentToolName

@@ -18,6 +18,7 @@ import type { AgentSkill, AgentTimelineEvent } from '@pressroom/agent-core'
 import { resolveLayoutHint } from '@pressroom/agent-core'
 import { AGENT_TOOLS } from '@pressroom/agent-tools'
 import type { AgentToolDefinition, ToolContext } from '@pressroom/agent-tools'
+import type { AgentStatus } from '@pressroom/publication-schema'
 import { createId, nowIso } from '@pressroom/shared'
 import { createRoleAgents } from './agents'
 import { chunkToTimelineEvent } from './events'
@@ -33,6 +34,8 @@ export interface MastraHostDeps {
   /** 每次工具执行都重新取上下文：项目状态在暂停 / 接管期间会被改写 */
   getContext: () => ToolContext
   emit: (event: AgentTimelineEvent) => void
+  /** 运行状态变化：桌面端用它同步 project.agentState 并推送给渲染层 */
+  onState?: (state: { status: AgentStatus; runId?: string; currentStep?: string }) => void
   /**
    * 本地状态目录（桌面端：userData/agent-state）。
    * 缺省用内存存储：审批快照与挂起状态不跨重启保留。
@@ -121,6 +124,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+/** 从 OpenAI 兼容流的 providerMetadata 里取思考内容（不同 provider 字段名不同） */
+function reasoningFromProviderMetadata(payload?: Record<string, unknown>): string {
+  if (!payload) return ''
+  const direct = payload['reasoning_content'] ?? payload['reasoningContent']
+  if (typeof direct === 'string') return direct
+  const meta = payload['providerMetadata']
+  if (!isRecord(meta)) return ''
+  for (const value of Object.values(meta)) {
+    if (!isRecord(value)) continue
+    const content = value['reasoning_content'] ?? value['reasoningContent'] ?? value['reasoning']
+    if (typeof content === 'string') return content
+  }
+  return ''
+}
+
+/** text-delta 里可能同时包含思考前缀，避免重复计入正文 */
+function stripReasoning(text: string, reasoning: string): string {
+  if (reasoning.length === 0) return text
+  return text.startsWith(reasoning) ? text.slice(reasoning.length) : text
+}
+
 /** 从存储快照里找出挂起步骤的 suspendPayload.summary（工作流审阅摘要） */
 function suspendedSummary(snapshot: unknown): string | undefined {
   if (!isRecord(snapshot)) return undefined
@@ -161,6 +185,9 @@ export class MastraHost {
   private resuming = false
   private reasoningText = ''
   private outputText = ''
+  private runToolCalls = 0
+  private runEdits = 0
+  private runErrors = 0
   private readonly pending = new Map<string, PendingApproval>()
   private readonly restored = new Map<string, RestoredApproval>()
 
@@ -175,6 +202,19 @@ export class MastraHost {
     }
   }
 
+  /** 上报运行状态：桌面端据此同步 project.agentState */
+  private setState(status: AgentStatus, currentStep?: string): void {
+    try {
+      this.deps.onState?.({
+        status,
+        runId: this.currentRunId || undefined,
+        currentStep
+      })
+    } catch (error) {
+      console.error('[agent] 状态上报失败', error)
+    }
+  }
+
   /**
    * 把一个 stream chunk 变成 0~1 条时间线事件。
    *
@@ -186,19 +226,45 @@ export class MastraHost {
     const payload = (chunk as { payload?: Record<string, unknown> }).payload
     const text = typeof payload?.['text'] === 'string' ? payload['text'] : ''
 
-    if (type === 'reasoning-delta') {
+    // Mastra 在不同模型下会发「完整 reasoning 块」或「reasoning-delta 增量」两种形状
+    if (type === 'reasoning' || type === 'reasoning-delta') {
       this.reasoningText += text
       return []
     }
-    if (type === 'text-delta') {
-      this.outputText += text
+    if (type === 'reasoning-start') {
+      this.reasoningText = ''
       return []
     }
     if (type === 'reasoning-end') return this.flushFold('reasoning')
+    if (type === 'text-start') return []
+    if (type === 'text-delta') {
+      // OpenAI 兼容流有时把思考内容挂在 providerMetadata 里
+      const reasoning = reasoningFromProviderMetadata(payload)
+      if (reasoning.length > 0) this.reasoningText += reasoning
+      this.outputText += stripReasoning(text, reasoning)
+      return []
+    }
     if (type === 'text-end') return this.flushFold('output')
 
+    // 进入新步骤前先把上一段思考刷出去，避免与后续事件顺序错乱
+    const flushed =
+      type === 'step-start' || type === 'step-finish' ? this.flushFold('reasoning') : []
     const timelineEvent = chunkToTimelineEvent(chunk)
-    return timelineEvent === null ? [] : [timelineEvent]
+    if (timelineEvent === null) return flushed
+    this.countEvent(timelineEvent)
+    return [...flushed, timelineEvent]
+  }
+
+  /** 统计本次运行的工具调用 / 编辑 / 错误，用于结束时的总结 */
+  private countEvent(event: AgentTimelineEvent): void {
+    if (event.kind === 'tool') {
+      this.runToolCalls += 1
+      if (/(create|update|move|resize|rotate|delete|apply_layout)/i.test(event.title)) {
+        this.runEdits += 1
+      }
+    } else if (event.kind === 'error') {
+      this.runErrors += 1
+    }
   }
 
   /** 把累积的推理 / 输出文本发成一条可折叠事件 */
@@ -216,7 +282,7 @@ export class MastraHost {
         title: reasoning ? '模型思考过程' : '模型输出',
         detail: text,
         status: 'done',
-        raw: { fold: true, kind, text }
+        raw: { fold: true, foldKind: kind, kind, text }
       }
     ]
   }
@@ -248,6 +314,7 @@ export class MastraHost {
     this.stopReason = null
     this.abort = new AbortController()
     this.emit({ kind: 'state', title: 'Agent 状态：planning' })
+    this.setState('planning')
 
     if (mode === 'workflow') {
       const run = await runtime.workflow.createRun()
@@ -362,19 +429,19 @@ export class MastraHost {
         for (const call of run.toolCalls) {
           if (!call.requiresApproval) continue
           const id = `tool:${run.runId}:${call.toolCallId ?? ''}`
-        this.registerRestored(
-          {
-            id,
-            kind: 'tool',
-            runId: run.runId,
-            toolCallId: call.toolCallId,
-            toolName: call.toolName ?? '工具'
-          },
-          compact(call.args, 300)
-        )
-        summary.approvals += 1
+          this.registerRestored(
+            {
+              id,
+              kind: 'tool',
+              runId: run.runId,
+              toolCallId: call.toolCallId,
+              toolName: call.toolName ?? '工具'
+            },
+            compact(call.args, 300)
+          )
+          summary.approvals += 1
+        }
       }
-    }
 
       for (const approval of this.journal?.pendingApprovals() ?? []) {
         if (approval.kind !== 'context' || this.restored.has(approval.id)) continue
@@ -426,6 +493,8 @@ export class MastraHost {
     for (const pending of this.pending.values()) pending.resolve({ approved: false, reason })
     this.pending.clear()
     this.journal?.updateRun(this.currentRunId, reason)
+    // 等待审批时直接 return 的分支也必须上报状态，否则界面会一直停在「运行中」
+    this.setState(reason === 'paused' ? 'paused' : 'cancelled')
   }
 
   /** 人工决定：工具调用审批、工具内部审批、工作流审阅（含重启后恢复的）都用这一个入口 */
@@ -593,6 +662,9 @@ export class MastraHost {
 
   private trackRun(runId: string, goal: string, mode: 'agent' | 'workflow'): void {
     this.currentRunId = runId
+    this.runToolCalls = 0
+    this.runEdits = 0
+    this.runErrors = 0
     if (runId.length === 0) return
     this.journal?.recordRun({ runId, mode, goal, status: 'running' })
   }
@@ -601,7 +673,54 @@ export class MastraHost {
     this.running = false
     this.abort = null
     this.workflowRun = null
+    this.flushAllFolds()
     if (this.currentRunId.length > 0) this.journal?.updateRun(this.currentRunId, status)
+    this.setState(status === 'interrupted' ? 'failed' : status)
+    this.emitSummary(status)
+  }
+
+  /** 结束时生成中文总结，替代冷冰冰的完成状态 */
+  private emitSummary(status: JournalRunStatus): void {
+    const stats = {
+      toolCalls: this.runToolCalls,
+      edits: this.runEdits,
+      errors: this.runErrors
+    }
+    let detail: string
+    if (status === 'completed') {
+      detail =
+        this.runToolCalls === 0
+          ? '本次运行没有执行工具调用，可以直接告诉我下一步要调整什么。'
+          : `本次共执行 ${this.runToolCalls} 次工具调用，其中 ${this.runEdits} 次为版面编辑。`
+      detail +=
+        this.runErrors > 0
+          ? `过程中出现 ${this.runErrors} 次错误，可展开详情查看。`
+          : '未出现错误。'
+      detail += '可继续告诉我需要微调的地方。'
+    } else if (status === 'paused') {
+      detail = `已暂停。已完成 ${this.runEdits} 处编辑，随时可以继续。`
+    } else if (status === 'cancelled') {
+      detail = `已停止。本次已完成 ${this.runEdits} 处编辑。`
+    } else {
+      detail = `运行失败。本次已完成 ${this.runEdits} 处编辑，请查看上方错误详情。`
+    }
+
+    this.push({
+      id: createId('evt'),
+      at: nowIso(),
+      kind: 'state',
+      title:
+        status === 'completed'
+          ? '完成'
+          : status === 'paused'
+            ? '已暂停'
+            : status === 'cancelled'
+              ? '已停止'
+              : '运行失败',
+      detail,
+      status: status === 'failed' ? 'failed' : 'done',
+      raw: { summary: true, status, stats }
+    })
   }
 
   /** 兜底：消费流的 Promise 链上任何异常都不能变成 unhandledRejection（会带走主进程） */
@@ -659,6 +778,7 @@ export class MastraHost {
     this.stopReason = null
     this.abort = new AbortController()
     this.currentRunId = approval.runId
+    this.setState('resuming')
     try {
       if (approval.kind === 'review') {
         const run = await runtime.workflow.createRun({ runId: approval.runId })
@@ -719,6 +839,7 @@ export class MastraHost {
 
   private async consumeAgent(stream: StreamLike, runId: string): Promise<JournalRunStatus> {
     this.emit({ kind: 'state', title: 'Agent 状态：running' })
+    this.setState('running')
     let current = stream
 
     try {
@@ -727,8 +848,7 @@ export class MastraHost {
         for await (const chunk of current.fullStream) {
           const type = (chunk as { type?: string }).type
           const payload = (chunk as { payload?: Record<string, unknown> }).payload
-          const isApproval =
-            type === 'tool-call-approval' && payload?.['toolCallId'] !== undefined
+          const isApproval = type === 'tool-call-approval' && payload?.['toolCallId'] !== undefined
           // 审批事件由 waitForApproval 统一发出（带 pending 标记），这里不再重复进时间线
           if (!isApproval) {
             for (const event of this.collect(chunk)) this.push(event)
@@ -748,6 +868,7 @@ export class MastraHost {
         }
 
         this.emit({ kind: 'state', title: `Agent 状态：waiting_human（${approval.toolName}）` })
+        this.setState('waiting_human', approval.toolName)
         const decision = await this.waitForApproval(approval.toolCallId, {
           kind: 'tool',
           toolName: approval.toolName,
@@ -757,6 +878,7 @@ export class MastraHost {
         // 等待期间被暂停 / 停止：不再续跑，直接收尾
         if (!this.running) return this.stopReason ?? 'cancelled'
         this.emit({ kind: 'state', title: 'Agent 状态：running' })
+        this.setState('running')
         const next = decision.approved
           ? await this.agent.approveToolCall({ runId, toolCallId: approval.toolCallId })
           : await this.agent.declineToolCall({
@@ -767,6 +889,7 @@ export class MastraHost {
         current = next as unknown as StreamLike
       }
       this.emit({ kind: 'state', title: 'Agent 状态：completed' })
+      this.setState('completed', '汇总输出')
       return 'completed'
     } catch (error) {
       return this.reportFailure(error)
@@ -778,6 +901,7 @@ export class MastraHost {
     stream: StreamLike
   ): Promise<JournalRunStatus> {
     this.emit({ kind: 'state', title: 'Agent 状态：running' })
+    this.setState('running')
     let current: StreamLike | null = stream
 
     try {
@@ -794,6 +918,7 @@ export class MastraHost {
         if (result?.status !== 'suspended') break
 
         this.emit({ kind: 'state', title: 'Agent 状态：waiting_human（人工审阅）' })
+        this.setState('waiting_human', '人工审阅')
         const requestId = `review:${run.runId ?? this.currentRunId}`
         const decision = await this.waitForApproval(requestId, {
           kind: 'review',
@@ -803,6 +928,7 @@ export class MastraHost {
         // 等待期间被暂停 / 停止：run 已取消，不再 resume
         if (!this.running) return this.stopReason ?? 'cancelled'
         this.emit({ kind: 'state', title: 'Agent 状态：running' })
+        this.setState('running')
         const next = run.resumeStream({
           step: 'review',
           resumeData: { approved: decision.approved, note: decision.reason }
@@ -814,6 +940,7 @@ export class MastraHost {
         }
       }
       this.emit({ kind: 'state', title: 'Agent 状态：completed' })
+      this.setState('completed', '汇总输出')
       return 'completed'
     } catch (error) {
       return this.reportFailure(error)

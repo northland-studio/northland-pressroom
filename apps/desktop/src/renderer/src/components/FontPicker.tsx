@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { listSystemFonts, type SystemFont } from '../lib/fonts'
+import { clearFontCache, listSystemFonts, loadCustomFonts, type SystemFont } from '../lib/fonts'
+import { useWorkbench } from '../store/workbench'
 
 interface FontPickerProps {
   value: string | undefined
@@ -11,6 +12,7 @@ export default function FontPicker({ value, onChange }: FontPickerProps): JSX.El
   const [fonts, setFonts] = useState<SystemFont[]>([])
   const [open, setOpen] = useState(false)
   const [keyword, setKeyword] = useState('')
+  const showToast = useWorkbench((s) => s.showToast)
 
   useEffect(() => {
     if (!open || fonts.length > 0) return
@@ -22,6 +24,14 @@ export default function FontPicker({ value, onChange }: FontPickerProps): JSX.El
       cancelled = true
     }
   }, [open, fonts.length])
+
+  const reloadFonts = async (): Promise<void> => {
+    clearFontCache()
+    await loadCustomFonts()
+    setFonts([])
+    const list = await listSystemFonts()
+    setFonts(list)
+  }
 
   const filtered = useMemo(() => {
     const query = keyword.trim().toLowerCase()
@@ -86,6 +96,32 @@ export default function FontPicker({ value, onChange }: FontPickerProps): JSX.El
               {font.family}
             </button>
           ))}
+          <div className="menu-sep" />
+          <div style={{ display: 'flex', gap: 4, padding: 2 }}>
+            <button
+              className="btn btn-ghost"
+              style={{ flex: 1 }}
+              onClick={() => {
+                void window.pressroom.fonts.import().then(async (result) => {
+                  if (result.imported > 0) {
+                    showToast(`已导入 ${result.imported} 个字体`)
+                    await reloadFonts()
+                  } else if (result.failed.length > 0) {
+                    showToast(`字体导入失败：${result.failed.join('、')}`)
+                  }
+                })
+              }}
+            >
+              导入字体…
+            </button>
+            <button
+              className="btn btn-ghost"
+              style={{ flex: 1 }}
+              onClick={() => void window.pressroom.fonts.openDir()}
+            >
+              打开目录
+            </button>
+          </div>
         </div>
       )}
     </div>

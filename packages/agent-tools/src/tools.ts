@@ -3,14 +3,17 @@ import { createId, nowIso } from '@pressroom/shared'
 import {
   addElement,
   addPage,
+  addRegion,
   deleteElement,
+  deleteRegion,
   getPage,
   groupElements,
   moveElement,
   resizeElement,
   rotateElement,
   ungroupElements,
-  updateElement
+  updateElement,
+  updateRegion
 } from '@pressroom/publication-schema'
 import type {
   ElementStyle,
@@ -25,6 +28,7 @@ import type {
   SourceReference
 } from '@pressroom/publication-schema'
 import { z } from 'zod'
+import { FIELD_TOKENS } from '@pressroom/field-templates'
 import { DEFAULT_LAYOUT_HINT, MIN_FONT_SIZE_DIVISOR } from './context'
 import type { LayoutHint, ToolContext } from './context'
 import type { AgentPermission, AgentToolDefinition, AgentToolName } from './registry'
@@ -213,8 +217,7 @@ function extractSubmissionImages(item: unknown): SubmissionImage[] {
     if (!url || !isUsableImageUri(url)) continue
     const kind = String(entry['kind'] ?? '').toLowerCase()
     const mimeType = pickString(entry, ['mimeType', 'mime', 'type'])
-    const looksLikeImage =
-      kind === 'image' || (mimeType ?? '').toLowerCase().startsWith('image/')
+    const looksLikeImage = kind === 'image' || (mimeType ?? '').toLowerCase().startsWith('image/')
     if (!looksLikeImage) continue
     images.push({
       url,
@@ -342,6 +345,9 @@ const textStyleSchema = z.object({
   fontWeight: z.number().optional(),
   letterSpacing: z.number().optional(),
   lineHeight: z.number().positive().optional(),
+  /** 文字描边：宽度 px 与颜色 */
+  textStrokeWidth: z.number().min(0).max(10).optional(),
+  textStrokeColor: z.string().optional(),
   textAlign: z.enum(['left', 'center', 'right', 'justify']).optional(),
   color: z.string().optional(),
   backgroundColor: z.string().optional(),
@@ -650,6 +656,233 @@ const getElementsTool = defineTool({
   }
 })
 
+const getElementTool = defineTool({
+  name: 'get_element',
+  description: '读取单个元素的完整字段（位置、尺寸、旋转、层级、样式与内容）',
+  permission: 'modify_workspace',
+  input: z.object({ element_id: z.string().min(1), page_id: pageIdSchema }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const page = getPage(ctx.getProject(), input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const element = page.elements.find((item) => item.id === input.element_id)
+    if (!element) return failure(`元素 ${input.element_id} 不存在`)
+    return { ok: true, pageId: page.id, element }
+  }
+})
+
+const reorderElementTool = defineTool({
+  name: 'reorder_element',
+  description: '调整元素层级：置于顶层 / 底层或上移 / 下移一层',
+  permission: 'modify_workspace',
+  input: z.object({
+    element_id: z.string().min(1),
+    direction: z.enum(['front', 'back', 'forward', 'backward']),
+    page_id: pageIdSchema
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const sorted = [...page.elements].sort((a, b) => a.zIndex - b.zIndex)
+    const index = sorted.findIndex((item) => item.id === input.element_id)
+    if (index < 0) return failure(`元素 ${input.element_id} 不存在`)
+
+    let targetIndex = index
+    if (input.direction === 'front') targetIndex = sorted.length - 1
+    else if (input.direction === 'back') targetIndex = 0
+    else if (input.direction === 'forward') targetIndex = Math.min(sorted.length - 1, index + 1)
+    else targetIndex = Math.max(0, index - 1)
+    if (targetIndex === index) return { ok: true, changed: false }
+
+    const reordered = [...sorted]
+    const [moved] = reordered.splice(index, 1)
+    if (!moved) return { ok: true, changed: false }
+    reordered.splice(targetIndex, 0, moved)
+    let next = project
+    let changed = false
+    reordered.forEach((item, order) => {
+      if (item.zIndex === order + 1) return
+      const result = updateElement(next, item.id, { zIndex: order + 1 }, 'agent_batch', page.id)
+      if (result.changed) {
+        next = result.project
+        changed = true
+      }
+    })
+    if (changed) ctx.commit({ project: next, changed: true })
+    return { ok: true, changed }
+  }
+})
+
+const createRegionTool = defineTool({
+  name: 'create_region',
+  description: '新建选区（区域）：给定名称、类型与几何位置',
+  permission: 'modify_workspace',
+  input: z.object({
+    page_id: pageIdSchema,
+    name: z.string().min(1),
+    type: z.enum(['agent_workspace', 'static', 'program_field', 'human_locked']),
+    x: z.number(),
+    y: z.number(),
+    width: z.number().positive(),
+    height: z.number().positive(),
+    locked: z.boolean().optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const region: PublicationRegion = {
+      id: createId('reg'),
+      type: input.type,
+      name: input.name,
+      x: Math.round(input.x),
+      y: Math.round(input.y),
+      width: Math.round(input.width),
+      height: Math.round(input.height),
+      locked: input.locked === true
+    }
+    const blocked = commitOperation(ctx, addRegion(project, region, 'agent', page.id))
+    if (blocked) return blocked
+    return { ok: true, pageId: page.id, region }
+  }
+})
+
+const updateRegionTool = defineTool({
+  name: 'update_region',
+  description: '修改选区：名称、类型、几何位置或锁定状态',
+  permission: 'modify_workspace',
+  input: z.object({
+    region_id: z.string().min(1),
+    page_id: pageIdSchema,
+    name: z.string().min(1).optional(),
+    type: z.enum(['agent_workspace', 'static', 'program_field', 'human_locked']).optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    width: z.number().positive().optional(),
+    height: z.number().positive().optional(),
+    locked: z.boolean().optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const patch: Partial<Omit<PublicationRegion, 'id'>> = {}
+    if (input.name !== undefined) patch.name = input.name
+    if (input.type !== undefined) patch.type = input.type
+    if (input.x !== undefined) patch.x = Math.round(input.x)
+    if (input.y !== undefined) patch.y = Math.round(input.y)
+    if (input.width !== undefined) patch.width = Math.round(input.width)
+    if (input.height !== undefined) patch.height = Math.round(input.height)
+    if (input.locked !== undefined) patch.locked = input.locked
+    if (Object.keys(patch).length === 0) return failure('没有需要修改的字段')
+    const blocked = commitOperation(
+      ctx,
+      updateRegion(project, input.region_id, patch, 'agent', page.id)
+    )
+    if (blocked) return blocked
+    return { ok: true }
+  }
+})
+
+const deleteRegionTool = defineTool({
+  name: 'delete_region',
+  description: '删除指定选区（需要人工确认）',
+  permission: 'modify_workspace',
+  requiresApproval: true,
+  input: z.object({ region_id: z.string().min(1), page_id: pageIdSchema }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    const blocked = commitOperation(ctx, deleteRegion(project, input.region_id, 'agent', page.id))
+    if (blocked) return blocked
+    return { ok: true }
+  }
+})
+
+const setPageBackgroundTool = defineTool({
+  name: 'set_page_background',
+  description:
+    '设置或清除页面底图。uri 使用可渲染的 http(s)/data:image/file 地址；clear 为 true 时清除底图',
+  permission: 'modify_workspace',
+  input: z.object({
+    page_id: pageIdSchema,
+    uri: z.string().optional(),
+    width: z.number().positive().optional(),
+    height: z.number().positive().optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    clear: z.boolean().optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const project = ctx.getProject()
+    const page = getPage(project, input.page_id)
+    if (!page) return pageFailure(input.page_id)
+    if (input.clear !== true && (input.uri === undefined || !isUsableImageUri(input.uri))) {
+      return failure('底图地址不可渲染，请使用 http(s) / data:image / file 地址')
+    }
+    const background =
+      input.clear === true
+        ? undefined
+        : {
+            id: page.background?.id ?? createId('bg'),
+            uri: input.uri as string,
+            width: input.width ?? page.background?.width ?? page.canvas.width,
+            height: input.height ?? page.background?.height ?? page.canvas.height,
+            opacity: input.opacity ?? page.background?.opacity ?? 1
+          }
+    commitPatch(ctx, (current) => ({
+      ...current,
+      pages: current.pages.map((item) => (item.id === page.id ? { ...item, background } : item))
+    }))
+    return { ok: true, cleared: input.clear === true }
+  }
+})
+
+const setProjectMetaTool = defineTool({
+  name: 'set_project_meta',
+  description: '修改刊物元数据：标题、期号、出版日期、编辑、发布方',
+  permission: 'modify_workspace',
+  input: z.object({
+    title: z.string().optional(),
+    issue: z.string().optional(),
+    date: z.string().optional(),
+    editor: z.string().optional(),
+    publisher: z.string().optional()
+  }),
+  execute: async (input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    const patch: Record<string, string> = {}
+    if (input.title !== undefined) patch['title'] = input.title
+    if (input.issue !== undefined) patch['issue'] = input.issue
+    if (input.date !== undefined) patch['date'] = input.date
+    if (input.editor !== undefined) patch['editor'] = input.editor
+    if (input.publisher !== undefined) patch['publisher'] = input.publisher
+    if (Object.keys(patch).length === 0) return failure('没有需要修改的字段')
+    commitPatch(ctx, (current) => ({
+      ...current,
+      metadata: { ...current.metadata, ...patch }
+    }))
+    return { ok: true, metadata: ctx.getProject().metadata }
+  }
+})
+
+const listFieldTokensTool = defineTool({
+  name: 'list_field_tokens',
+  description: '列出文本框可用的程序字段变量（日期、星期、农历、生肖、节气、版次等）及示例',
+  permission: 'modify_workspace',
+  input: emptyInputSchema,
+  execute: async (_input, ctx) => {
+    if (ctx.shouldStop()) return STOPPED
+    return { ok: true, tokens: FIELD_TOKENS }
+  }
+})
+
 const inspectLayoutTool = defineTool({
   name: 'inspect_layout',
   description: '几何巡检：越界、溢出区域、重叠、空区域',
@@ -837,7 +1070,8 @@ const createPageTool = defineTool({
 
 const createTextTool = defineTool({
   name: 'create_text',
-  description: '在指定页面的 agent_workspace 区域内新建文本元素',
+  description:
+    '在指定页面的 agent_workspace 区域内新建文本元素。text 支持程序字段变量（如 {YYYY}{MM}{DD}{lunar}{lunarYear}{lunarMonth}{lunarDay}{shengxiao}{jieqi}），可用 list_field_tokens 查询完整列表',
   permission: 'modify_workspace',
   input: z.object({
     page_id: pageIdSchema,
@@ -1740,6 +1974,7 @@ export const AGENT_TOOLS: AgentToolDefinition[] = [
   getProjectTool,
   getRegionsTool,
   getElementsTool,
+  getElementTool,
   createPageTool,
   createTextTool,
   updateTextTool,
@@ -1751,6 +1986,13 @@ export const AGENT_TOOLS: AgentToolDefinition[] = [
   deleteElementTool,
   groupElementsTool,
   ungroupElementsTool,
+  reorderElementTool,
+  createRegionTool,
+  updateRegionTool,
+  deleteRegionTool,
+  setPageBackgroundTool,
+  setProjectMetaTool,
+  listFieldTokensTool,
   createLayoutPlanTool,
   applyLayoutPlanTool,
   inspectLayoutTool,

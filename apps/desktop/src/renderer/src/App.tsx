@@ -9,6 +9,7 @@ import StatusBar from './components/StatusBar'
 import TitleBar from './components/TitleBar'
 import ToolPalette from './components/ToolPalette'
 import { PANELS, type PanelId } from './lib/workspace'
+import { loadCustomFonts } from './lib/fonts'
 import AgentPanel from './panels/AgentPanel'
 import AssetsPanel from './panels/AssetsPanel'
 import ChecksPanel from './panels/ChecksPanel'
@@ -63,6 +64,7 @@ export default function App(): JSX.Element {
     void loadSettings()
     void loadProviderConfig()
     void refreshSiteUser()
+    void loadCustomFonts()
   }, [loadSettings, loadProviderConfig, refreshSiteUser])
 
   // 全局快捷键
