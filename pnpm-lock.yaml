@@ -18,8 +18,8 @@ importers:
         specifier: ^9.39.0
         version: 9.39.5
       globals:
-        specifier: ^15.14.0
-        version: 15.15.0
+        specifier: ^17.15.0
+        version: 17.15.0
       prettier:
         specifier: ^3.4.2
         version: 3.10.2
@@ -740,8 +740,8 @@ packages:
     resolution: {integrity: sha512-oahGvuMGQlPw/ivIYBjVSrWAfWLBeku5tpPE2fOPLi+WHffIWbuh2tCjhyQhTBPMf5E9jDEH4FOmTYgYwbKwtQ==}
     engines: {node: '>=18'}
 
-  globals@15.15.0:
-    resolution: {integrity: sha512-7ACyT3wmyp3I61S4fG682L0VA2RGD9otkqGJIwNUMF1SWUombIIk+af1unuDYgMm082aHYwD+mzJvv9Iu8dsgg==}
+  globals@17.15.0:
+    resolution: {integrity: sha512-OyBOdPnzu9B2lFpums9/4wcyNHx4haAxY2X5PgO9LqCvXJgKYMMr/1y4TU7om/vTy4eYqRsVes1ZTJEJYKap8Q==}
     engines: {node: '>=18'}
 
   has-flag@4.0.0:
@@ -1628,7 +1628,7 @@ snapshots:
 
   globals@14.0.0: {}
 
-  globals@15.15.0: {}
+  globals@17.15.0: {}
 
   has-flag@4.0.0: {}
 
