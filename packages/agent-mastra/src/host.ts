@@ -124,6 +124,93 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+/** 本次运行的 token 统计 */
+interface RunUsage {
+  /** 模型调用轮次（主 Agent + 子 Agent） */
+  rounds: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  reasoningTokens: number
+  cachedTokens: number
+  /** 最近一次调用的上下文大小（优先用真实 prompt tokens，缺失时按字符估算） */
+  contextTokens: number
+  estimated: boolean
+}
+
+function emptyUsage(): RunUsage {
+  return {
+    rounds: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    reasoningTokens: 0,
+    cachedTokens: 0,
+    contextTokens: 0,
+    estimated: true
+  }
+}
+
+function pickNumber(source: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const value = source[key]
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return undefined
+}
+
+interface UsageFragment {
+  prompt?: number
+  completion?: number
+  total?: number
+  reasoning?: number
+  cached?: number
+}
+
+function usageFrom(source: unknown): UsageFragment {
+  if (!isRecord(source)) return {}
+  const completionDetails = source['completion_tokens_details']
+  const promptDetails = source['prompt_tokens_details']
+  return {
+    prompt: pickNumber(source, ['prompt_tokens', 'inputTokens', 'input_tokens', 'promptTokens']),
+    completion: pickNumber(source, [
+      'completion_tokens',
+      'outputTokens',
+      'output_tokens',
+      'completionTokens'
+    ]),
+    total: pickNumber(source, ['total_tokens', 'totalTokens']),
+    reasoning:
+      pickNumber(source, ['reasoning_tokens', 'reasoningTokens']) ??
+      (isRecord(completionDetails) ? pickNumber(completionDetails, ['reasoning_tokens']) : undefined),
+    cached:
+      pickNumber(source, ['cached_tokens', 'prompt_cache_hit_tokens', 'cachedInputTokens']) ??
+      (isRecord(promptDetails) ? pickNumber(promptDetails, ['cached_tokens']) : undefined)
+  }
+}
+
+/** Mastra 把 usage 放在 output.usage / metadata.usage / totalUsage 等多个位置，这里逐一尝试 */
+function readUsage(payload?: Record<string, unknown>): UsageFragment {
+  if (!payload) return {}
+  const output = payload['output']
+  const metadata = payload['metadata']
+  const candidates: unknown[] = []
+  if (isRecord(output)) {
+    candidates.push(output['usage'])
+    if (isRecord(output['usage'])) candidates.push((output['usage'] as Record<string, unknown>)['raw'])
+  }
+  if (isRecord(metadata)) candidates.push(metadata['usage'])
+  candidates.push(payload['totalUsage'], payload['usage'])
+
+  for (const candidate of candidates) {
+    const usage = usageFrom(candidate)
+    if (usage.prompt !== undefined || usage.completion !== undefined || usage.total !== undefined) {
+      return usage
+    }
+  }
+  return {}
+}
+
 /** 从 OpenAI 兼容流的 providerMetadata 里取思考内容（不同 provider 字段名不同） */
 function reasoningFromProviderMetadata(payload?: Record<string, unknown>): string {
   if (!payload) return ''
@@ -188,6 +275,12 @@ export class MastraHost {
   private runToolCalls = 0
   private runEdits = 0
   private runErrors = 0
+  private usage: RunUsage = emptyUsage()
+  /** 子 Agent（委派）流的思考 / 输出缓冲，按 agent + runId 分组 */
+  private readonly delegated = new Map<
+    string,
+    { reasoning: string; output: string; agent: string }
+  >()
   private readonly pending = new Map<string, PendingApproval>()
   private readonly restored = new Map<string, RestoredApproval>()
 
@@ -246,13 +339,136 @@ export class MastraHost {
     }
     if (type === 'text-end') return this.flushFold('output')
 
+    // 委派：子 Agent 的完整流通过 tool-output 透传，思考过程必须在这里捞出来
+    if (type === 'tool-output') {
+      const output = payload?.['output']
+      const toolName = typeof payload?.['toolName'] === 'string' ? payload['toolName'] : '子 Agent'
+      if (isRecord(output) && typeof output['type'] === 'string') {
+        return this.collectDelegated(output, toolName)
+      }
+      return []
+    }
+
+    if (type === 'step-start') {
+      this.usage.rounds += 1
+      this.updateContextEstimate(payload)
+    }
+
     // 进入新步骤前先把上一段思考刷出去，避免与后续事件顺序错乱
     const flushed =
       type === 'step-start' || type === 'step-finish' ? this.flushFold('reasoning') : []
+    if (type === 'step-finish' || type === 'finish') this.collectUsage(payload)
     const timelineEvent = chunkToTimelineEvent(chunk)
     if (timelineEvent === null) return flushed
     this.countEvent(timelineEvent)
     return [...flushed, timelineEvent]
+  }
+
+  /** 子 Agent 流：只保留思考与输出，转成可折叠事件 */
+  private collectDelegated(output: Record<string, unknown>, agent: string): AgentTimelineEvent[] {
+    const type = String(output['type'])
+    const payload = isRecord(output['payload']) ? output['payload'] : undefined
+    const runId = typeof output['runId'] === 'string' ? output['runId'] : ''
+    const key = `${agent}:${runId}`
+    const buffer = this.delegated.get(key) ?? { reasoning: '', output: '', agent }
+    this.delegated.set(key, buffer)
+    const text = typeof payload?.['text'] === 'string' ? payload['text'] : ''
+
+    if (type === 'step-start') {
+      this.usage.rounds += 1
+      this.updateContextEstimate(payload)
+      return []
+    }
+    if (type === 'step-finish' || type === 'finish') {
+      this.collectUsage(payload)
+      return []
+    }
+    if (type === 'reasoning-start') {
+      buffer.reasoning = ''
+      return []
+    }
+    if (type === 'reasoning' || type === 'reasoning-delta') {
+      buffer.reasoning += text
+      return []
+    }
+    if (type === 'reasoning-end') return this.flushDelegated(key, 'reasoning')
+    if (type === 'text-start') return []
+    if (type === 'text-delta') {
+      buffer.output += text
+      return []
+    }
+    if (type === 'text-end') return this.flushDelegated(key, 'output')
+    return []
+  }
+
+  private flushDelegated(key: string, kind: 'reasoning' | 'output'): AgentTimelineEvent[] {
+    const buffer = this.delegated.get(key)
+    if (!buffer) return []
+    const text = (kind === 'reasoning' ? buffer.reasoning : buffer.output).trim()
+    if (kind === 'reasoning') buffer.reasoning = ''
+    else buffer.output = ''
+    if (text.length === 0) return []
+    const label = buffer.agent.replace(/^agent-/, '')
+    return [
+      {
+        id: createId('evt'),
+        at: nowIso(),
+        kind: 'model',
+        title: kind === 'reasoning' ? `${label} 思考过程` : `${label} 输出`,
+        detail: text,
+        status: 'done',
+        raw: { fold: true, foldKind: kind, kind, text, delegated: true, agent: buffer.agent }
+      }
+    ]
+  }
+
+  /** 没有真实 usage 时，用请求体里的消息长度估算上下文规模 */
+  private updateContextEstimate(payload?: Record<string, unknown>): void {
+    if (!this.usage.estimated) return
+    const request = payload?.['request']
+    if (!isRecord(request)) return
+    const body = request['body']
+    if (!isRecord(body)) return
+    const messages = body['messages']
+    if (!Array.isArray(messages)) return
+    let chars = 0
+    for (const message of messages) {
+      try {
+        chars += JSON.stringify(message).length
+      } catch {
+        // 忽略无法序列化的消息
+      }
+    }
+    this.usage.contextTokens = Math.round(chars / 3)
+  }
+
+  private collectUsage(payload?: Record<string, unknown>): void {
+    const usage = readUsage(payload)
+    if (usage.prompt === undefined && usage.completion === undefined && usage.total === undefined) {
+      return
+    }
+    if (usage.prompt !== undefined) {
+      this.usage.promptTokens += usage.prompt
+      this.usage.contextTokens = usage.prompt
+      this.usage.estimated = false
+    }
+    if (usage.completion !== undefined) this.usage.completionTokens += usage.completion
+    if (usage.reasoning !== undefined) this.usage.reasoningTokens += usage.reasoning
+    if (usage.cached !== undefined) this.usage.cachedTokens += usage.cached
+    this.usage.totalTokens +=
+      usage.total ?? (usage.prompt ?? 0) + (usage.completion ?? 0)
+    this.pushUsage()
+  }
+
+  private pushUsage(): void {
+    this.push({
+      id: createId('evt'),
+      at: nowIso(),
+      kind: 'state',
+      title: 'Token 用量',
+      status: 'done',
+      raw: { usage: true, stats: { ...this.usage } }
+    })
   }
 
   /** 统计本次运行的工具调用 / 编辑 / 错误，用于结束时的总结 */
@@ -290,6 +506,14 @@ export class MastraHost {
   private flushAllFolds(): void {
     for (const event of [...this.flushFold('reasoning'), ...this.flushFold('output')]) {
       this.push(event)
+    }
+    for (const key of [...this.delegated.keys()]) {
+      for (const event of [
+        ...this.flushDelegated(key, 'reasoning'),
+        ...this.flushDelegated(key, 'output')
+      ]) {
+        this.push(event)
+      }
     }
   }
 
@@ -665,6 +889,9 @@ export class MastraHost {
     this.runToolCalls = 0
     this.runEdits = 0
     this.runErrors = 0
+    this.usage = emptyUsage()
+    this.delegated.clear()
+    this.pushUsage()
     if (runId.length === 0) return
     this.journal?.recordRun({ runId, mode, goal, status: 'running' })
   }
@@ -684,7 +911,8 @@ export class MastraHost {
     const stats = {
       toolCalls: this.runToolCalls,
       edits: this.runEdits,
-      errors: this.runErrors
+      errors: this.runErrors,
+      usage: { ...this.usage }
     }
     let detail: string
     if (status === 'completed') {

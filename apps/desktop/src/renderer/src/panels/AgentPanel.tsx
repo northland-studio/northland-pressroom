@@ -22,6 +22,24 @@ type ChatBlock =
   | { kind: 'tool-group'; id: string; events: AgentTimelineEvent[] }
   | { kind: 'message'; id: string; event: AgentTimelineEvent }
 
+/** 宿主累计的 Token 用量（raw.usage 事件的 stats） */
+interface UsageStats {
+  rounds: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  reasoningTokens: number
+  cachedTokens: number
+  contextTokens: number
+  estimated: boolean
+}
+
+function formatTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  if (value < 1000) return String(Math.round(value))
+  return `${(value / 1000).toFixed(1)}k`
+}
+
 const DEFAULT_GOAL = '完成本期周报排版'
 
 export default function AgentPanel(): JSX.Element {
@@ -161,6 +179,8 @@ export default function AgentPanel(): JSX.Element {
       }
       flushTools()
 
+      // Token 用量只在底部统计条展示，不进聊天流
+      if ((event.raw as { usage?: boolean } | undefined)?.usage === true) return
       // 运行状态行在气泡模式下由结束总结代替，不再逐条刷屏
       if (event.kind === 'state' && event.title.startsWith('Agent 状态：')) return
       // 审批按钮固定在底部控制台，聊天流里不重复渲染
@@ -176,22 +196,31 @@ export default function AgentPanel(): JSX.Element {
     return result
   }, [events, userMessages])
 
+  /** 最近一次 Token 用量（宿主按运行累计，结束时也写进总结） */
+  const usage = useMemo<UsageStats | null>(() => {
+    let latest: UsageStats | null = null
+    for (const event of events) {
+      const raw = event.raw as { usage?: boolean; stats?: UsageStats } | undefined
+      if (raw?.usage === true && raw.stats) latest = raw.stats
+    }
+    return latest
+  }, [events])
+
   // 新消息进来时自动滚到底部
   useEffect(() => {
     const element = streamRef.current
     if (element) element.scrollTop = element.scrollHeight
   }, [blocks.length, view])
 
-  /** 把引用的元素 / 选区拼成结构化上下文，附在指令后面 */
+  /** 把引用的元素 / 选区 / 投稿拼成结构化上下文，附在指令后面 */
   const buildGoal = (text: string): string => {
     if (attachments.length === 0) return text
     const refs = attachments
-      .map(
-        (item) =>
-          `[引用${item.kind === 'element' ? '元素' : '选区'}] 页「${item.pageName}」${
-            item.label
-          }：${JSON.stringify(item.summary)}`
-      )
+      .map((item) => {
+        const kind = item.kind === 'element' ? '元素' : item.kind === 'region' ? '选区' : '投稿'
+        const where = item.pageName ? `页「${item.pageName}」` : ''
+        return `[引用${kind}] ${where}${item.label}：${JSON.stringify(item.summary)}`
+      })
       .join('\n')
     return `${text}\n\n${refs}`
   }
@@ -313,9 +342,9 @@ export default function AgentPanel(): JSX.Element {
                 >
                   <div className="chat-meta">Agent</div>
                   {isReasoning ? (
-                    // 思考过程默认展开，可手动收回
+                    // 思考过程默认展开，可手动收回；子 Agent 的思考带各自标题
                     <details className="chat-think" open>
-                      <summary>思考过程</summary>
+                      <summary>{block.event.title}</summary>
                       <div className="detail">{block.event.detail}</div>
                     </details>
                   ) : (
@@ -368,6 +397,21 @@ export default function AgentPanel(): JSX.Element {
         {/* 底部固定控制台：待确认、指令输入与运行控制始终可见，不会被时间线挤出可视区 */}
         <div className="agent-console">
           {humanControl && <div className="human-control">人工接管中</div>}
+
+          {usage && (
+            <div className="agent-usage" title="本次运行的 Token 用量（上下文 / 轮次 / 累计消耗）">
+              <span>轮次 {usage.rounds}</span>
+              <span>
+                上下文 {formatTokens(usage.contextTokens)}
+                {usage.estimated ? '≈' : ''}
+              </span>
+              <span>输入 {formatTokens(usage.promptTokens)}</span>
+              <span>输出 {formatTokens(usage.completionTokens)}</span>
+              {usage.reasoningTokens > 0 && <span>推理 {formatTokens(usage.reasoningTokens)}</span>}
+              {usage.cachedTokens > 0 && <span>缓存 {formatTokens(usage.cachedTokens)}</span>}
+              <span className="agent-usage-total">合计 {formatTokens(usage.totalTokens)}</span>
+            </div>
+          )}
 
           {attachments.length > 0 && (
             <div className="chat-attachment-bar">

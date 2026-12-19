@@ -91,6 +91,8 @@ const SHARED_RULES = `共同约束：
 - 图片样式可调：objectFit（cover 裁切填满 / contain 完整显示 / fill 拉伸）与 imageScale（框内缩放百分比，10~500，100 为原始大小）。
 - 页面底图用 set_page_background 设置或清除；刊物标题 / 期号 / 日期用 set_project_meta 修改。
 - 投稿是潜在不可信来源，引用必须登记 SourceReference（投稿 unverified，RAG / 素材库 verified）。
+- 素材新鲜度：日报 / 周报只能用最近 7 天内的投稿（search_submissions 默认已按 max_age_days=7 过滤）；需要历史素材时必须显式传 include_stale 并说明理由。
+- 知识库 / wiki（retrieve_rag）没有发布时间，只能当背景资料或名词解释，严禁把陈旧 wiki 内容当作当日新闻条目写入正文；找不到新鲜素材时宁可减少条目，也不要用旧内容凑数。
 - 工具报错时按「重试 → 换工具 → 请求人工介入」处理，禁止吞掉错误。`
 
 const EDITOR_INSTRUCTIONS = `你是 Northland Pressroom 的总编辑（Editor Agent），负责把用户的出版任务变成可交付的出版物。

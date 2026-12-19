@@ -10,6 +10,8 @@ export default function SubmissionsPanel(): JSX.Element {
   const loginSite = useWorkbench((s) => s.loginSite)
   const logoutSite = useWorkbench((s) => s.logoutSite)
   const loadSubmissions = useWorkbench((s) => s.loadSubmissions)
+  const addSubmissionAttachment = useWorkbench((s) => s.addSubmissionAttachment)
+  const showToast = useWorkbench((s) => s.showToast)
   const [keyword, setKeyword] = useState('')
 
   useEffect(() => {
@@ -55,16 +57,63 @@ export default function SubmissionsPanel(): JSX.Element {
           </div>
 
           {submissions.length === 0 && <div className="empty">没有投稿结果。</div>}
-          {submissions.map((submission) => (
-            <div key={submission.id} className="list-row">
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {submission.title}
-              </span>
-              <span className="meta">
-                {submission.author.nickname} · 附件 {submission.files.length}
-              </span>
-            </div>
-          ))}
+          {submissions.map((submission) => {
+            const images = submission.files.filter((file) => file.kind === 'image')
+            return (
+              <details key={submission.id} className="check-item">
+                <summary className="list-row" title={submission.title}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {submission.title}
+                  </span>
+                  <span className="meta">
+                    {submission.author.nickname} · 附件 {submission.files.length}
+                  </span>
+                </summary>
+                <div className="check-detail">
+                  <div>状态：{submission.status}</div>
+                  <div>投稿时间：{new Date(submission.createdAt).toLocaleString('zh-CN')}</div>
+                  <div>更新时间：{new Date(submission.updatedAt).toLocaleString('zh-CN')}</div>
+                  {submission.tags && <div>标签：{submission.tags}</div>}
+                  {submission.summary && <div>摘要：{submission.summary}</div>}
+                  {submission.content && (
+                    <div className="submission-content">{submission.content}</div>
+                  )}
+                  {images.length > 0 && (
+                    <div className="submission-images">
+                      {images.map((image) => (
+                        <img
+                          key={image.url}
+                          src={image.url}
+                          alt={image.name}
+                          referrerPolicy="no-referrer"
+                          title={image.name}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div className="settings-actions">
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => addSubmissionAttachment(submission)}
+                    >
+                      添加到对话
+                    </button>
+                    {submission.sourceUrl && (
+                      <button
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(submission.sourceUrl as string)
+                          showToast('已复制投稿链接')
+                        }}
+                      >
+                        复制链接
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </details>
+            )
+          })}
         </>
       )}
     </Panel>

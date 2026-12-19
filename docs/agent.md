@@ -66,10 +66,11 @@
 - 文字样式可完整调整：`fontFamily`（CSS 字体族）、`fontSize`、`fontWeight`、`letterSpacing`、`lineHeight`、`textStrokeWidth` / `textStrokeColor`（描边）、`textAlign`、`color`、`backgroundColor`、`borderColor` / `borderWidth` / `borderRadius`、`opacity`；图片另有 `objectFit` 与 `imageScale`。`create_layout_plan` 的条目与 `apply_layout_plan` 的 spec 同样支持这些字段。
 - `list_field_tokens` 返回文本可用的程序字段变量（日期、星期、农历 `{lunar}` / `{lunarYear}` / `{lunarMonth}` / `{lunarDay}`、生肖 `{shengxiao}`、节气 `{jieqi}` 等）及示例，Agent 不确定时应先调用它。
 - `search_submissions` 额外返回 `images[]`（从投稿 `files[]` 里筛出的可直接插图地址，含 `url` / `name` / `width` / `height`），可直接作为 `create_image` 或布局方案条目的 `uri`。
+- 素材新鲜度：`search_submissions` 默认只返回最近 `max_age_days`（缺省 7）天内的投稿，无时间戳的投稿按陈旧处理；需要历史素材时必须显式传 `include_stale`，返回里带 `staleExcluded` 与 `notice`。`retrieve_rag` 返回 `usage: 'background_only'`，知识库内容只能当背景资料，不得当作当日新闻条目。
 - `get_project` 返回页面摘要（`pageCount` 与每页 `id` / `name` / `canvas` / 区域数 / 元素数），Agent 先读摘要再决定操作哪一页。
 - `run_programmatic_check` 覆盖项目里的每一页，结果带 `pageId`。
 - 需要人工确认的工具：`delete_element`、`delete_region`、`request_human_approval`，以及 `apply_layout_plan`（当方案中任一元素超出所属区域时）。
-- `run_visual_check` 先真实渲染指定页的 PNG，再把图片以 `data:image/png;base64,...` 交给视觉模型，要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）。
+- `run_visual_check` 先真实渲染指定页的 PNG（宿主提供 `renderForVision` 时会等比缩到长边 1568px 再转 data URL），交给视觉模型并要求返回结构化 JSON（拥挤 / 留白 / 图片大小 / 标题突出 / 层级 / 错位 / 文字溢出 / 重复信息）；视觉请求强制关闭思考模式、输出预算 2000 token，解析失败会重试一次，仍失败则发 `error` 事件并返回 `vision_report_invalid`。
 - 渲染前主进程会把本地与远程图片统一内联成 data URL（`inlineLocalImages`），避免 Playwright 在 `about:blank` 源下加载失败导致渲染出空白图。
 - 运行结束时宿主会生成一条 `raw.summary = true` 的 `state` 事件，用中文总结本次工具调用 / 版面编辑 / 错误数量，渲染层把它显示为总结气泡。
 
@@ -106,6 +107,16 @@
 
 时间线事件 `AgentTimelineEvent`（`kind: step | tool | model | error | approval | state`）由 Mastra stream chunk 与工具适配层产生。
 Normal Mode 只显示进度；Debug Mode 额外显示 `raw`（工具入参、返回、模型与 token、错误、委派记录）。
+
+思考过程：
+
+- 主 Agent 的思考来自 `reasoning-start / reasoning-delta / reasoning-end`（或完整 `reasoning` 块、`providerMetadata` 里的推理字段），累积后发成 `raw.fold = true` 的 `model` 事件。
+- 子 Agent（委派）的完整流通过 `tool-output` chunk 透传，宿主按 `agent + runId` 分组还原思考与输出，事件标题带子 Agent 名（`raw.delegated = true`）。
+
+Token 用量：
+
+- 宿主按运行累计 `raw.usage = true` 的 `state` 事件，`stats` 含 `rounds`（调用轮次，主 Agent + 子 Agent）、`promptTokens`、`completionTokens`、`totalTokens`、`reasoningTokens`、`cachedTokens`、`contextTokens`（最近一次上下文，缺失 usage 时按请求体字符数估算并标记 `estimated`）。
+- Agent 面板底部统计条实时展示这些数据，结束总结事件的 `raw.stats.usage` 也会带上。
 
 ## 十、本地状态库与重启恢复
 

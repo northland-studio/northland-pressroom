@@ -54,12 +54,12 @@ interface Box {
   height: number
 }
 
-/** 添加到对话的界面元素 / 选区引用，随用户消息一起发给 Agent */
+/** 添加到对话的界面元素 / 选区 / 投稿引用，随用户消息一起发给 Agent */
 export interface ConversationAttachment {
   id: string
-  kind: 'element' | 'region'
-  pageId: string
-  pageName: string
+  kind: 'element' | 'region' | 'submission'
+  pageId?: string
+  pageName?: string
   targetId: string
   label: string
   summary: Record<string, unknown>
@@ -197,6 +197,7 @@ interface WorkbenchState {
   pasteClipboard: () => void
   addElementAttachment: (elementId: string) => void
   addRegionAttachment: (regionId: string) => void
+  addSubmissionAttachment: (submission: Submission) => void
   removeAttachment: (id: string) => void
   clearAttachments: () => void
   undoAction: () => void
@@ -985,6 +986,36 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         width: region.width,
         height: region.height,
         locked: region.locked
+      }
+    }
+    set({ conversationAttachments: [...conversationAttachments, attachment] })
+    get().showToast('已添加到对话')
+  },
+
+  addSubmissionAttachment: (submission) => {
+    const { conversationAttachments } = get()
+    const targetId = `submission:${submission.id}`
+    if (conversationAttachments.some((item) => item.targetId === targetId)) return
+
+    const attachment: ConversationAttachment = {
+      id: createId('att'),
+      kind: 'submission',
+      targetId,
+      label: `投稿「${submission.title}」`,
+      summary: {
+        id: submission.id,
+        title: submission.title,
+        summary: submission.summary,
+        content: submission.content.slice(0, 400),
+        tags: submission.tags,
+        status: submission.status,
+        author: submission.author.nickname,
+        createdAt: submission.createdAt,
+        updatedAt: submission.updatedAt,
+        sourceUrl: submission.sourceUrl ?? null,
+        images: submission.files
+          .filter((file) => file.kind === 'image')
+          .map((file) => ({ url: file.url, name: file.name, width: file.width, height: file.height }))
       }
     }
     set({ conversationAttachments: [...conversationAttachments, attachment] })

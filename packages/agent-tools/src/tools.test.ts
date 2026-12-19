@@ -38,7 +38,16 @@ const VISION_REPORT = {
 
 const SITE: SiteBridge = {
   searchSubmissions: async () => ({
-    items: [{ id: 'sub_1', title: '投稿一', url: 'https://example.com/1', content: '投稿正文' }],
+    items: [
+      {
+        id: 'sub_1',
+        title: '投稿一',
+        url: 'https://example.com/1',
+        content: '投稿正文',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      }
+    ],
     total: 1
   }),
   retrieveRag: async () => [
@@ -355,6 +364,8 @@ describe('agent tools', () => {
           {
             id: 'sub_9',
             title: '带图投稿',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
             files: [
               {
                 kind: 'image',
@@ -419,6 +430,38 @@ describe('agent tools', () => {
     const refs = harness.getProject().sourceRefs
     expect(refs).toHaveLength(1)
     expect(refs[0]).toMatchObject({ kind: 'submission', reliability: 'unverified' })
+  })
+
+  it('search_submissions 默认过滤超过一周的陈旧投稿', async () => {
+    const harness = createHarness()
+    const stale = new Date(Date.now() - 30 * 86_400_000).toISOString()
+    const fresh = new Date().toISOString()
+    harness.setSite({
+      ...SITE,
+      searchSubmissions: async () => ({
+        total: 2,
+        items: [
+          { id: 'old', title: '旧投稿', createdAt: stale, updatedAt: stale },
+          { id: 'new', title: '新投稿', createdAt: fresh, updatedAt: fresh }
+        ]
+      })
+    })
+
+    const filtered = (await toolOf('search_submissions').execute({}, harness.ctx)) as {
+      ok: boolean
+      items: { id: string }[]
+      staleExcluded: number
+    }
+    expect(filtered.ok).toBe(true)
+    expect(filtered.items.map((item) => item.id)).toEqual(['new'])
+    expect(filtered.staleExcluded).toBe(1)
+    expect(harness.getProject().sourceRefs).toHaveLength(1)
+
+    const withStale = (await toolOf('search_submissions').execute(
+      { include_stale: true },
+      harness.ctx
+    )) as { items: { id: string }[] }
+    expect(withStale.items.map((item) => item.id)).toEqual(['old', 'new'])
   })
 
   it('retrieve_rag 登记 verified 引用', async () => {

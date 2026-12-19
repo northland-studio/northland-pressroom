@@ -18,6 +18,7 @@ import type { ModelProvider } from '@pressroom/model-provider'
 import type { OperationResult, PublicationProject } from '@pressroom/publication-schema'
 import { buildRenderedDocument, renderProject } from '@pressroom/render-engine'
 import { createId, nowIso } from '@pressroom/shared'
+import { nativeImage } from 'electron'
 import type { AppSettings } from '../shared/settings'
 import { inlineLocalImages } from './asset-inline'
 import { createLogger } from './logger'
@@ -26,6 +27,9 @@ import { listSkills } from './skills-store'
 import type { SiteSession } from './site-session'
 
 const log = createLogger('agent-host')
+
+/** 视觉检查图片长边上限：超过后等比缩小，避免整页大图被模型拒绝 */
+const VISION_MAX_EDGE = 1568
 
 export interface AgentHostDeps {
   site: SiteSession
@@ -234,7 +238,33 @@ export class AgentHost {
             project: await inlineLocalImages(pageId ? pageOf(project, pageId) : project),
             format,
             outDir
+          }),
+        // 视觉检查：整页 PNG 往往几 MB，先等比缩到长边 1568px 再交给模型
+        renderForVision: async (project, outDir, pageId) => {
+          const rendered = await renderProject({
+            project: await inlineLocalImages(pageId ? pageOf(project, pageId) : project),
+            format: 'png',
+            outDir
           })
+          const image = nativeImage.createFromPath(rendered.filePath)
+          const size = image.getSize()
+          const scale = Math.min(1, VISION_MAX_EDGE / Math.max(size.width, size.height, 1))
+          const resized =
+            scale < 1
+              ? image.resize({
+                  width: Math.round(size.width * scale),
+                  height: Math.round(size.height * scale),
+                  quality: 'good'
+                })
+              : image
+          const finalSize = resized.getSize()
+          return {
+            dataUrl: `data:image/png;base64,${resized.toPNG().toString('base64')}`,
+            width: finalSize.width,
+            height: finalSize.height,
+            filePath: rendered.filePath
+          }
+        }
       },
       provider,
       site,

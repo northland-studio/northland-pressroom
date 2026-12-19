@@ -189,6 +189,18 @@ function pickString(record: Record<string, unknown>, keys: string[]): string | u
   return undefined
 }
 
+/** 日报 / 周报素材默认只认最近一周 */
+const DEFAULT_MAX_AGE_DAYS = 7
+
+const DATE_KEYS = ['updatedAt', 'updated_at', 'createdAt', 'created_at', 'publishedAt', 'date']
+
+function ageInDays(iso: string | undefined, now: number): number | null {
+  if (!iso) return null
+  const time = Date.parse(iso)
+  if (Number.isNaN(time)) return null
+  return Math.max(0, Math.floor((now - time) / 86_400_000))
+}
+
 interface SubmissionImage {
   url: string
   name?: string
@@ -1781,41 +1793,87 @@ const runVisualCheckTool = defineTool({
     if (input.page_id !== undefined && !getPage(project, input.page_id)) {
       return pageFailure(input.page_id)
     }
-    const rendered = await ctx.render.render(project, 'png', ctx.outDir, input.page_id)
-    const bytes = await readFile(rendered.filePath)
-    const dataUrl = `data:image/png;base64,${bytes.toString('base64')}`
+
+    // 宿主提供压缩渲染时优先使用：整页大图直接塞给模型容易被拒
+    let filePath: string
+    let width: number
+    let height: number
+    let dataUrl: string
+    if (ctx.render.renderForVision) {
+      const image = await ctx.render.renderForVision(project, ctx.outDir, input.page_id)
+      filePath = image.filePath
+      width = image.width
+      height = image.height
+      dataUrl = image.dataUrl
+    } else {
+      const rendered = await ctx.render.render(project, 'png', ctx.outDir, input.page_id)
+      const bytes = await readFile(rendered.filePath)
+      filePath = rendered.filePath
+      width = rendered.width
+      height = rendered.height
+      dataUrl = `data:image/png;base64,${bytes.toString('base64')}`
+    }
+
     ctx.emit({
       kind: 'model',
       title: '视觉检查',
-      detail: `渲染 ${rendered.filePath}（${rendered.width}x${rendered.height}）`,
+      detail: `渲染 ${filePath}（${width}x${height}）`,
       status: 'running',
-      raw: { filePath: rendered.filePath, width: rendered.width, height: rendered.height }
+      raw: { filePath, width, height }
     })
-    const result = await ctx.provider.vision({
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: input.focus ? `${VISION_PROMPT}\n重点关注：${input.focus}` : VISION_PROMPT
-            },
-            { type: 'image_url', imageUrl: { url: dataUrl, detail: 'high' } }
-          ]
-        }
-      ],
-      maxTokens: 800
-    })
-    const report = parseVisionReport(result.value)
+
+    const ask = async (extra?: string): Promise<string> => {
+      const prompt = input.focus ? `${VISION_PROMPT}\n重点关注：${input.focus}` : VISION_PROMPT
+      const result = await ctx.provider.vision({
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: extra ? `${prompt}\n${extra}` : prompt },
+              { type: 'image_url', imageUrl: { url: dataUrl, detail: 'high' } }
+            ]
+          }
+        ],
+        // 视觉检查必须给足输出预算，否则结构化 JSON 会被截断
+        maxTokens: 2000
+      })
+      return result.value
+    }
+
+    let raw: string
+    try {
+      raw = await ask()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      ctx.emit({
+        kind: 'error',
+        title: '视觉检查调用失败',
+        detail: message,
+        status: 'failed'
+      })
+      return { ok: false, reason: 'vision_call_failed', detail: message }
+    }
+
+    let report = parseVisionReport(raw)
+    if (!report) {
+      // 第一次没给出合法 JSON：明确要求重试一次
+      try {
+        raw = await ask('上一次输出不是合法 JSON，请只输出上面要求的 JSON 对象，不要任何解释。')
+        report = parseVisionReport(raw)
+      } catch {
+        // 保留第一次的原始输出用于排查
+      }
+    }
+
     if (!report) {
       ctx.emit({
         kind: 'error',
         title: '视觉检查结果无法解析',
-        detail: truncate(result.value, 200),
+        detail: truncate(raw, 200),
         status: 'failed',
-        raw: result.value
+        raw
       })
-      return { ok: false, reason: 'vision_report_invalid', raw: truncate(result.value, 500) }
+      return { ok: false, reason: 'vision_report_invalid', raw: truncate(raw, 500) }
     }
     ctx.emit({
       kind: 'model',
@@ -1827,9 +1885,9 @@ const runVisualCheckTool = defineTool({
     return {
       ok: true,
       pageId: input.page_id ?? null,
-      filePath: rendered.filePath,
-      width: rendered.width,
-      height: rendered.height,
+      filePath,
+      width,
+      height,
       report
     }
   }
@@ -1840,7 +1898,7 @@ const runVisualCheckTool = defineTool({
 const searchSubmissionsTool = defineTool({
   name: 'search_submissions',
   description:
-    '检索投稿（潜在不可信来源，引用必须标记 unverified）。返回的 images 是可直接用于 create_image / create_layout_plan 的配图地址',
+    '检索投稿（潜在不可信来源，引用必须标记 unverified）。默认只返回最近 max_age_days 天内的投稿；返回的 images 是可直接用于 create_image / create_layout_plan 的配图地址',
   permission: 'read_submission',
   input: z.object({
     q: z.string().optional(),
@@ -1848,35 +1906,85 @@ const searchSubmissionsTool = defineTool({
     from: z.string().optional(),
     to: z.string().optional(),
     page: z.number().int().positive().optional(),
-    limit: z.number().int().positive().max(50).optional()
+    limit: z.number().int().positive().max(50).optional(),
+    /** 素材新鲜度上限（天），默认 7；超期投稿会被过滤 */
+    max_age_days: z.number().int().positive().max(365).optional(),
+    /** 需要引用历史投稿时显式开启 */
+    include_stale: z.boolean().optional()
   }),
   execute: async (input, ctx) => {
     if (ctx.shouldStop()) return STOPPED
     if (!ctx.site) return failure('站点未连接')
-    const result = await ctx.site.searchSubmissions(input)
-    const refs = result.items.map((item) => {
-      const record = asRecord(item)
-      return createSourceRef({
-        kind: 'submission',
-        title: pickString(record, ['title', 'subject', 'name']) ?? '未命名投稿',
-        url: pickString(record, ['url', 'link', 'sourceUrl']),
-        sourceId: pickString(record, ['id', 'submissionId', 'sourceId']),
-        excerpt: truncate(pickString(record, ['excerpt', 'summary', 'content']) ?? '', 200)
-      })
+
+    const maxAgeDays = input.max_age_days ?? DEFAULT_MAX_AGE_DAYS
+    const includeStale = input.include_stale === true
+    const now = Date.now()
+    const result = await ctx.site.searchSubmissions({
+      q: input.q,
+      status: input.status,
+      from:
+        input.from ??
+        (includeStale
+          ? undefined
+          : new Date(now - maxAgeDays * 86_400_000).toISOString().slice(0, 10)),
+      to: input.to,
+      page: input.page,
+      limit: input.limit
     })
-    const images = result.items.flatMap((item) => extractSubmissionImages(item))
+
+    const annotated = result.items.map((item) => {
+      const record = asRecord(item)
+      const date = pickString(record, DATE_KEYS)
+      const ageDays = ageInDays(date, now)
+      // 没有时间戳的投稿无法证明新鲜度，按陈旧处理
+      const stale = ageDays === null || ageDays > maxAgeDays
+      return { item, record, date, ageDays, stale }
+    })
+    const usable = includeStale ? annotated : annotated.filter((entry) => !entry.stale)
+    const staleExcluded = annotated.length - usable.length
+
+    const refs = usable.map((entry) =>
+      createSourceRef({
+        kind: 'submission',
+        title: pickString(entry.record, ['title', 'subject', 'name']) ?? '未命名投稿',
+        url: pickString(entry.record, ['url', 'link', 'sourceUrl']),
+        sourceId: pickString(entry.record, ['id', 'submissionId', 'sourceId']),
+        excerpt: truncate(
+          pickString(entry.record, ['excerpt', 'summary', 'content']) ?? '',
+          200
+        )
+      })
+    )
+    const images = usable.flatMap((entry) => extractSubmissionImages(entry.item))
     let added: SourceReference[] = []
     commitPatch(ctx, (project) => {
       added = appendRefs(project, refs)
       return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
     })
-    return { ok: true, total: result.total, items: result.items, images, sourceRefs: added }
+    return {
+      ok: true,
+      total: result.total,
+      maxAgeDays,
+      staleExcluded,
+      items: usable.map((entry) => ({
+        ...entry.record,
+        ageDays: entry.ageDays,
+        stale: entry.stale
+      })),
+      images,
+      sourceRefs: added,
+      notice:
+        staleExcluded > 0
+          ? `已按最近 ${maxAgeDays} 天过滤，排除 ${staleExcluded} 条陈旧投稿；需要历史素材时显式传 include_stale`
+          : undefined
+    }
   }
 })
 
 const retrieveRagTool = defineTool({
   name: 'retrieve_rag',
-  description: '检索知识库 / wiki（已核验来源，引用标记 verified）',
+  description:
+    '检索知识库 / wiki（已核验来源，引用标记 verified）。知识库内容没有发布时间，只能作为背景资料，不得当作当日 / 本周新闻素材直接写入正文',
   permission: 'read_rag',
   input: z.object({
     query: z.string().min(1),
@@ -1900,7 +2008,13 @@ const retrieveRagTool = defineTool({
       added = appendRefs(project, refs)
       return { ...project, sourceRefs: [...project.sourceRefs, ...added] }
     })
-    return { ok: true, hits, sourceRefs: added }
+    return {
+      ok: true,
+      hits,
+      sourceRefs: added,
+      usage: 'background_only',
+      notice: '知识库 / wiki 内容没有发布时间，只能作为背景资料或名词解释，不得当作当日 / 本周新闻素材写入正文'
+    }
   }
 })
 

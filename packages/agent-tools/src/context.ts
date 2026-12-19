@@ -59,6 +59,14 @@ export interface RenderedFile {
   bytes: number
 }
 
+/** 视觉检查用的渲染结果：宿主负责压缩，避免整页大图超出模型限制 */
+export interface VisionImage {
+  dataUrl: string
+  width: number
+  height: number
+  filePath: string
+}
+
 /** 渲染能力（render-engine 的 buildDocument / render 满足该结构） */
 export interface DocumentRenderer {
   /** 允许异步：宿主可能需要先把本地图片内联成 data URL；pageId 缺省渲染第一页 */
@@ -73,6 +81,12 @@ export interface DocumentRenderer {
     outDir: string,
     pageId?: string
   ): Promise<RenderedFile>
+  /** 可选：渲染并压缩成 data URL；缺省时工具自己读原图 */
+  renderForVision?(
+    project: PublicationProject,
+    outDir: string,
+    pageId?: string
+  ): Promise<VisionImage>
 }
 
 export type ToolEventKind = 'step' | 'tool' | 'model' | 'error' | 'approval' | 'state'

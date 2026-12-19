@@ -31,6 +31,8 @@ interface ChatCompletionRequest {
   maxTokens?: number
   responseFormat?: { type: 'json_object' }
   signal?: AbortSignal
+  /** 单次请求覆盖思考模式（视觉检查必须关闭，否则推理会吃掉 max_tokens） */
+  thinking?: boolean
 }
 
 interface ChatCompletionResult {
@@ -39,7 +41,7 @@ interface ChatCompletionResult {
 }
 
 interface ChatCompletionPayload {
-  choices?: Array<{ message?: { content?: unknown } }>
+  choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }
 }
 
@@ -149,7 +151,9 @@ export class DeepSeekProvider implements ModelProvider {
       model: this.visionModel,
       messages: toWireVisionMessages(options.messages),
       maxTokens: options.maxTokens,
-      signal: options.signal
+      signal: options.signal,
+      // 视觉检查要的是结构化 JSON：关闭思考，避免推理 token 挤掉正文
+      thinking: false
     })
     return { value: completion.content, usage: completion.usage }
   }
@@ -158,7 +162,8 @@ export class DeepSeekProvider implements ModelProvider {
 
   private async chatCompletion(request: ChatCompletionRequest): Promise<ChatCompletionResult> {
     const body: Record<string, unknown> = { model: request.model, messages: request.messages }
-    if (this.thinking) {
+    const thinking = request.thinking ?? this.thinking
+    if (thinking) {
       // 思考模式：显式开启 + 指定强度；此模式下 temperature 等采样参数无效（官方说明）
       body['thinking'] = { type: 'enabled' }
       body['reasoning_effort'] = this.reasoningEffort
@@ -250,11 +255,14 @@ function safeJsonParse(text: string): unknown {
 }
 
 function readContent(payload: ChatCompletionPayload | undefined): string {
-  const content = payload?.choices?.[0]?.message?.content
-  if (typeof content !== 'string') {
-    throw new Error('DeepSeek 响应缺少 choices[0].message.content 字符串')
+  const message = payload?.choices?.[0]?.message
+  const content = message?.content
+  if (typeof content === 'string' && content.trim().length > 0) return content
+  const reasoning = message?.reasoning_content
+  if (typeof reasoning === 'string' && reasoning.trim().length > 0) {
+    throw new Error('DeepSeek 只返回了推理内容、正文为空：请关闭思考模式或提高 max_tokens')
   }
-  return content
+  throw new Error('DeepSeek 响应缺少 choices[0].message.content 字符串')
 }
 
 function readTokenCount(value: unknown): number | undefined {
